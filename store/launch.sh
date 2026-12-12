@@ -16,13 +16,21 @@ running() {
     [ -n "$P" ] && kill -0 "$P" 2>/dev/null
 }
 
-if running; then
+# A live process is not enough: it can be looping on "address already in use",
+# which is what a second copy, or another program on 8080, makes it do.
+listening() {
+    python3 -c 'import socket, sys
+s = socket.socket(); s.settimeout(0.4)
+sys.exit(0 if s.connect_ex(("127.0.0.1", int(sys.argv[1]))) == 0 else 1)' 8080 2>/dev/null
+}
+
+if running && listening; then
     sh "$D/stop.sh"
-    echo "BananaFileManager stopped"
     exit 0
 fi
 
 # a pid file left by a crash says nothing about a server that is gone
+[ -f "$PIDF" ] && sh "$D/stop.sh" >/dev/null 2>&1
 rm -f "$PIDF"
 cd "$D" || exit 1
 # --daemon double-forks out of the tile's process group, so the menu going away
@@ -30,16 +38,16 @@ cd "$D" || exit 1
 python3 "$D/BananaFileManager.py" --daemon
 
 i=0
-while [ $i -lt 20 ]; do
-    running && break
+while [ $i -lt 40 ]; do
+    listening && break
     sleep 0.05
     i=$((i+1))
 done
-if running; then
+if listening; then
     echo "BananaFileManager is up: http://<this handheld's address>:8080/"
     echo "(the address is in Settings > Network; the log is $LOG)"
 else
-    echo "BananaFileManager did not start, see $LOG"
-    tail -10 "$LOG" 2>/dev/null
+    echo "BananaFileManager did not come up: is 8080 taken? See $LOG"
+    tail -12 "$LOG" 2>/dev/null
     exit 1
 fi

@@ -1,0 +1,9 @@
+# runtime leftovers (never commit these)
+cache/
+logs/
+*.log
+*.log.prev
+*.pid
+*.part
+__pycache__/
+*.pyc

@@ -69,8 +69,23 @@ resume offsets and the next visit offers to continue.
 
 **No password by default** — LAN use only, never expose these ports to the
 internet. Set `USER` / `PASSWORD` at the top of `BananaFileManager.py` to require
-a login. The certificate in `cert/` is public (it ships here); regenerate it if
-you want the local hop protected properly.
+a login. The certificate in `cert/` ships here; the Store package makes its own on
+the first start instead.
+
+## Store 版 / The Store package
+
+```sh
+python3 tools/make-store-package.py 2.1      # -> dist/BananaFileManager-2.1-aarch64.zip
+```
+
+BananaOS 的 App Store 装的是这个包：服务器 + `launch.sh` / `stop.sh` + `VERSION` +
+256 px 图标，别的都不带。包里**没有证书**（首次启动用 openssl 在 `data/cert` 里生成），
+也**没有 SDL2 菜单**——Store 的图标就是入口，按一下起、再按一下停。
+
+The package BananaOS's App Store installs: the server, `launch.sh` / `stop.sh`,
+`VERSION` and the 256 px icon, nothing else. No certificate inside — the first
+start makes one with openssl in `data/cert` — and no SDL2 menu, because the
+Store's tile is the way in: one press starts it, another stops it.
 
 ## 目录结构 / Layout
 
@@ -85,6 +100,8 @@ BananaFileManager-en/     English edition package
   images/                   Ports 图标 / icon
   cert/                     自签证书与私钥 / self-signed cert and key
   fonts/  libs/             字体与随包 PySDL2 / bundled font and PySDL2
+store/                    Store 包的启动脚本与说明 / the Store package's scripts
+tools/make-store-package.py  打包脚本 / builds the zip above
 ```
 
 ## 授权 / License

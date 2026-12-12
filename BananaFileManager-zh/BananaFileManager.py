@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
-"""BananaOS DSP 掌机的 HTTPS 文件管理器（零依赖，只用 Python 标准库）。
+"""BananaOS DSP 掌机的浏览器文件服务器（零依赖，只用 Python 标准库）。
 
-在掌机上运行：  python3 /data/BananaFileManager/BananaFileManager.py
-然后电脑浏览器打开：  https://<掌机IP>:8443/
-自签证书会报告不安全，点「高级 → 继续访问」即可。
+Store 里的图标启动它（或在本目录 sh launch.sh），同一 Wi-Fi 下手机或电脑打开
+http://<掌机IP>:8080/ 即可；上传按 4 MB 分片，关掉页面再从原位置续传。
+
+https://<掌机IP>:8443/ 在能生成证书时同时开着：首次启动用 openssl 写一份自签
+证书到 data/cert，包里因此不带私钥；没有 openssl 时只有明文端口，别的都不变。
+浏览器会提示证书不安全，点「高级 → 继续访问」即可。
 
 功能：目录浏览 / 下载 / 上传（支持多选）/ 删除 / 重命名 / 新建文件夹。
 可切换两个根：卡1 (/data) 和 卡2 (/run/sd2，插着才显示)。
@@ -32,8 +35,11 @@ from http import HTTPStatus
 # ---------- 配置 ----------
 PORT = 8443
 HTTP_PORT = 8080  # 明文端口：局域网内比 HTTPS 快 30%~40%（省掉 TLS 加解密）
-CERT_DIR = os.environ.get("BFM_DIR") or os.path.dirname(os.path.abspath(__file__))
-CERT_DIR = os.path.join(CERT_DIR, "cert")
+# 证书、日志、pid 文件的位置。Store 的包把 BFM_DIR 指向 data/ 子目录（升级不动它），
+# 直接解包运行的副本则和以前一样放在脚本旁边。
+SELF_DIR = os.path.dirname(os.path.abspath(__file__))
+STATE_DIR = os.environ.get("BFM_DIR") or SELF_DIR
+CERT_DIR = os.path.join(STATE_DIR, "cert")
 CERT = os.path.join(CERT_DIR, "cert.pem")
 KEY = os.path.join(CERT_DIR, "key.pem")
 ROOTS = [
@@ -2037,29 +2043,73 @@ def daemonize():
     # 重定向标准流
     devnull = os.open(os.devnull, os.O_RDWR)
     os.dup2(devnull, 0)
-    log = open(os.path.join(os.path.dirname(__file__), "BananaFileManager.log"), "a")
+    os.makedirs(STATE_DIR, exist_ok=True)
+    log = open(os.path.join(STATE_DIR, "BananaFileManager.log"), "a")
     os.dup2(log.fileno(), 1)
     os.dup2(log.fileno(), 2)
     # 写 pid 文件
-    with open(os.path.join(os.path.dirname(__file__), "BananaFileManager.pid"), "w") as f:
+    with open(os.path.join(STATE_DIR, "BananaFileManager.pid"), "w") as f:
         f.write(str(os.getpid()))
 
 
-def serve_forever_once():
-    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    ctx.load_cert_chain(CERT, KEY)
-    httpd = http.server.ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
-    httpd.daemon_threads = True
-    httpd.socket = ctx.wrap_socket(httpd.socket, server_side=True)
-    # 明文端口并行监听：掌机 CPU 弱，TLS 加解密会白吃掉三成带宽
+def make_certificate():
+    """首次启动时生成自签证书到 data/cert，包里就不带私钥了。
+
+    BananaOS 里带着 openssl；没有它的机器只跑明文端口，那本来就是局域网里更快的
+    一个。返回证书是否就位。
+    """
+    if os.path.exists(CERT) and os.path.exists(KEY):
+        return True
+    openssl = shutil.which("openssl")
+    if not openssl:
+        return False
     try:
-        plain = http.server.ThreadingHTTPServer(("0.0.0.0", HTTP_PORT), Handler)
-        plain.daemon_threads = True
-        t = threading.Thread(target=plain.serve_forever, daemon=True)
-        t.start()
-    except OSError as e:
-        print("[warn] HTTP 端口 %d 未能监听: %s" % (HTTP_PORT, e), flush=True)
-    httpd.serve_forever()
+        os.makedirs(CERT_DIR, exist_ok=True)
+        ips = [ip for ip in local_addresses() if ip != "127.0.0.1"] or ["127.0.0.1"]
+        san = ",".join(["DNS:bananafilemanager"] + ["IP:" + ip for ip in ips])
+        base = [openssl, "req", "-x509", "-newkey", "rsa:2048", "-nodes",
+                "-days", "3650", "-subj", "/CN=BananaFileManager",
+                "-keyout", KEY, "-out", CERT]
+        # -addext 是 openssl 1.1.1 才有的：证书里写上掌机当前的地址，浏览器就只
+        # 需要跳过自签名的告警
+        r = subprocess.run(base + ["-addext", "subjectAltName=" + san],
+                           capture_output=True, text=True)
+        if r.returncode != 0 or not os.path.exists(CERT):
+            for p in (CERT, KEY):
+                try:
+                    os.remove(p)
+                except OSError:
+                    pass
+            r = subprocess.run(base, capture_output=True, text=True)
+        if r.returncode != 0:
+            print("[warn] openssl 没能生成证书: %s"
+                  % (r.stderr or "").strip()[:200], flush=True)
+    except Exception:
+        traceback.print_exc()
+    return os.path.exists(CERT) and os.path.exists(KEY)
+
+
+def serve_forever_once():
+    # 先起明文端口：它一定可用，而且更快
+    plain = http.server.ThreadingHTTPServer(("0.0.0.0", HTTP_PORT), Handler)
+    plain.daemon_threads = True
+    https = None
+    if make_certificate():
+        try:
+            ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            ctx.load_cert_chain(CERT, KEY)
+            https = http.server.ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
+            https.daemon_threads = True
+            https.socket = ctx.wrap_socket(https.socket, server_side=True)
+        except Exception:
+            traceback.print_exc()
+            https = None
+    else:
+        print("[warn] 没有证书：只监听 http://<IP>:%d/" % HTTP_PORT, flush=True)
+    if https:
+        # 掌机 CPU 弱，TLS 加解密会白吃掉三成带宽，所以两个端口都留着
+        threading.Thread(target=https.serve_forever, daemon=True).start()
+    plain.serve_forever()
 
 
 def supervise():
@@ -2108,15 +2158,17 @@ def supervise():
 def main():
     if "--daemon" in sys.argv:
         daemonize()
-    if not os.path.exists(CERT) or not os.path.exists(KEY):
-        print("缺少证书: %s / %s" % (CERT, KEY), file=sys.stderr)
-        sys.exit(1)
+    os.makedirs(STATE_DIR, exist_ok=True)
+    tls = make_certificate()
     ips = local_addresses() or ["<掌机IP>"]
     print("BananaFileManager 已启动:")
     for ip in ips:
         if ip != "127.0.0.1":
             print("  http://%s:%d/   (明文，更快)" % (ip, HTTP_PORT))
-            print("  https://%s:%d/" % (ip, PORT))
+            if tls:
+                print("  https://%s:%d/" % (ip, PORT))
+    if not tls:
+        print("  没有 openssl：只开明文端口，用 http 那个")
     if USER:
         print("账号: %s / %s" % (USER, PASSWORD))
     else:

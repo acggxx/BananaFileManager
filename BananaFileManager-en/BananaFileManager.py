@@ -1,9 +1,14 @@
 #!/usr/bin/env python3
-"""HTTPS file manager for BananaOS DSP handhelds (no dependencies, stdlib only).
+"""A file server in the browser for BananaOS (stdlib only, no dependencies).
 
-Run on the handheld:  python3 /data/BananaFileManager/BananaFileManager.py
-Then open this in a browser on your PC:  https://<handheld-ip>:8443/
-The self-signed certificate will look unsafe: click Advanced > Proceed.
+Start it from the Store's tile (or `sh launch.sh` in this folder), then open
+http://<handheld-ip>:8080/ on a phone or a computer on the same Wi-Fi. Uploads go
+up in 4 MB chunks and pick up where they stopped if the page is closed.
+
+https://<handheld-ip>:8443/ is there when a certificate can be made: the first
+start writes a self-signed one with openssl into data/cert, so no private key
+ships in the package. Without openssl the plain port is the only one and nothing
+else changes. The certificate looks unsafe to a browser: Advanced > Proceed.
 
 Features: browse, download, upload (multi-select), delete, rename, make folder.
 Two roots to switch between: card 1 (/data) and card 2 (/run/sd2, only when inserted).
@@ -32,8 +37,12 @@ from http import HTTPStatus
 # ---------- config ----------
 PORT = 8443
 HTTP_PORT = 8080  #  plain HTTP port: 30-40% faster than HTTPS on a LAN (no TLS overhead)
-CERT_DIR = os.environ.get("BFM_DIR") or os.path.dirname(os.path.abspath(__file__))
-CERT_DIR = os.path.join(CERT_DIR, "cert")
+# Where the certificate, the log and the pid file live. The Store's package sets
+# BFM_DIR to its data/ folder, which an update leaves alone; a plain checkout keeps
+# them beside this file, the way an installed copy always has.
+SELF_DIR = os.path.dirname(os.path.abspath(__file__))
+STATE_DIR = os.environ.get("BFM_DIR") or SELF_DIR
+CERT_DIR = os.path.join(STATE_DIR, "cert")
 CERT = os.path.join(CERT_DIR, "cert.pem")
 KEY = os.path.join(CERT_DIR, "key.pem")
 ROOTS = [
@@ -2037,29 +2046,73 @@ def daemonize():
     # redirect the standard streams
     devnull = os.open(os.devnull, os.O_RDWR)
     os.dup2(devnull, 0)
-    log = open(os.path.join(os.path.dirname(__file__), "BananaFileManager.log"), "a")
+    os.makedirs(STATE_DIR, exist_ok=True)
+    log = open(os.path.join(STATE_DIR, "BananaFileManager.log"), "a")
     os.dup2(log.fileno(), 1)
     os.dup2(log.fileno(), 2)
     # write the pid file
-    with open(os.path.join(os.path.dirname(__file__), "BananaFileManager.pid"), "w") as f:
+    with open(os.path.join(STATE_DIR, "BananaFileManager.pid"), "w") as f:
         f.write(str(os.getpid()))
 
 
-def serve_forever_once():
-    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    ctx.load_cert_chain(CERT, KEY)
-    httpd = http.server.ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
-    httpd.daemon_threads = True
-    httpd.socket = ctx.wrap_socket(httpd.socket, server_side=True)
-    # plain HTTP listener runs alongside: the handheld CPU is weak and TLS eats ~30% of the bandwidth
+def make_certificate():
+    """Make the self-signed certificate once, into data/cert, so no private key ships.
+
+    BananaOS carries openssl; a machine without it runs the plain port only, which is
+    the faster one on a LAN anyway. Returns True when a certificate is there.
+    """
+    if os.path.exists(CERT) and os.path.exists(KEY):
+        return True
+    openssl = shutil.which("openssl")
+    if not openssl:
+        return False
     try:
-        plain = http.server.ThreadingHTTPServer(("0.0.0.0", HTTP_PORT), Handler)
-        plain.daemon_threads = True
-        t = threading.Thread(target=plain.serve_forever, daemon=True)
-        t.start()
-    except OSError as e:
-        print("[warn] could not listen on HTTP port %d: %s" % (HTTP_PORT, e), flush=True)
-    httpd.serve_forever()
+        os.makedirs(CERT_DIR, exist_ok=True)
+        ips = [ip for ip in local_addresses() if ip != "127.0.0.1"] or ["127.0.0.1"]
+        san = ",".join(["DNS:bananafilemanager"] + ["IP:" + ip for ip in ips])
+        base = [openssl, "req", "-x509", "-newkey", "rsa:2048", "-nodes",
+                "-days", "3650", "-subj", "/CN=BananaFileManager",
+                "-keyout", KEY, "-out", CERT]
+        # -addext came with openssl 1.1.1: the certificate names the address the
+        # handheld has now, so a browser is warned about the self-signing only
+        r = subprocess.run(base + ["-addext", "subjectAltName=" + san],
+                           capture_output=True, text=True)
+        if r.returncode != 0 or not os.path.exists(CERT):
+            for p in (CERT, KEY):
+                try:
+                    os.remove(p)
+                except OSError:
+                    pass
+            r = subprocess.run(base, capture_output=True, text=True)
+        if r.returncode != 0:
+            print("[warn] openssl could not make a certificate: %s"
+                  % (r.stderr or "").strip()[:200], flush=True)
+    except Exception:
+        traceback.print_exc()
+    return os.path.exists(CERT) and os.path.exists(KEY)
+
+
+def serve_forever_once():
+    # the plain port comes up first: it always works and it is the faster one
+    plain = http.server.ThreadingHTTPServer(("0.0.0.0", HTTP_PORT), Handler)
+    plain.daemon_threads = True
+    https = None
+    if make_certificate():
+        try:
+            ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            ctx.load_cert_chain(CERT, KEY)
+            https = http.server.ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
+            https.daemon_threads = True
+            https.socket = ctx.wrap_socket(https.socket, server_side=True)
+        except Exception:
+            traceback.print_exc()
+            https = None
+    else:
+        print("[warn] no certificate: only http://<ip>:%d/ is listening" % HTTP_PORT, flush=True)
+    if https:
+        # the handheld CPU is weak and TLS eats ~30% of the bandwidth, so both stay open
+        threading.Thread(target=https.serve_forever, daemon=True).start()
+    plain.serve_forever()
 
 
 def supervise():
@@ -2108,15 +2161,17 @@ def supervise():
 def main():
     if "--daemon" in sys.argv:
         daemonize()
-    if not os.path.exists(CERT) or not os.path.exists(KEY):
-        print("Missing certificate: %s / %s" % (CERT, KEY), file=sys.stderr)
-        sys.exit(1)
+    os.makedirs(STATE_DIR, exist_ok=True)
+    tls = make_certificate()
     ips = local_addresses() or ["<handheld-ip>"]
     print("BananaFileManager is up:")
     for ip in ips:
         if ip != "127.0.0.1":
             print("  http://%s:%d/   (plain HTTP, faster)" % (ip, HTTP_PORT))
-            print("  https://%s:%d/" % (ip, PORT))
+            if tls:
+                print("  https://%s:%d/" % (ip, PORT))
+    if not tls:
+        print("  no openssl here: the https port stays off, use the http one")
     if USER:
         print("Login: %s / %s" % (USER, PASSWORD))
     else:

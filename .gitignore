@@ -7,3 +7,6 @@ logs/
 *.part
 __pycache__/
 *.pyc
+
+# build output of tools/make-store-package.py
+dist/

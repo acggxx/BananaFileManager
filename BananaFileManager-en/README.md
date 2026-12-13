@@ -26,6 +26,8 @@ has `python3`.
 | **Name conflicts** | Replace / Keep both (`name (1).nds`) / Skip, with "apply to all remaining" |
 | **Copy / move on the device** + paste | data never crosses the browser, so a 1 GB folder moves instantly on the same card; cross-card falls back to copy + delete |
 | **Search by name** | recursive, under the current folder or the whole card; hits highlighted, sorted exact → prefix → contains, with a location column |
+| **Sort** | click Name / Size / Modified, or pick the order from the box next to the search field; folders stay on top and the choice is remembered |
+| **Multi-select** | tick rows (or the header box) and download them as one ZIP, copy them, move them or delete them in one go |
 | **Folder download** | streams a ZIP64 archive on the fly, no temp file, works past 4 GB |
 | **Live progress** | percentage, current file, speed, ETA; the UI refreshes on a 400 ms timer so the main thread stays free |
 | **Touch UI** | below 760 px the list turns into cards with 40 px targets and a fixed bottom action bar |
@@ -124,6 +126,7 @@ Joining the 5 GHz SSID is the only real speed-up (~+25–80%).
 
 ## Changelog
 
+- **2.1.1** — sort by name / size / modified (folders on top, remembered), and tick rows for one ZIP, one copy, one move or one delete
 - **2.1** — touch UI: card list below 760 px, fixed bottom bars, horizontal crumbs; search results also become cards
 - **2.0** — search by file name (recursive, budgeted at 8 s / 200k entries, 400 hits max, `.part` files excluded)
 - **1.9** — pause and resume merged into one button, added "✕ Cancel upload" (two taps), removed the per-row buttons in the queue

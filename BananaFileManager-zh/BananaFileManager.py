@@ -10,6 +10,8 @@ https://<掌机IP>:8443/ 在能生成证书时同时开着：首次启动用 ope
 
 功能：目录浏览 / 下载 / 上传（支持多选）/ 删除 / 重命名 / 新建文件夹。
 可切换两个根：卡1 (/data) 和 卡2 (/run/sd2，插着才显示)。
+列表可按名称、大小、修改时间排序（文件夹始终在前），也能勾选多项一次打包下载，
+或者一次复制、移动、删除。
 """
 import os
 import sys
@@ -344,6 +346,17 @@ def _dos_time(ts):
             (((t.tm_year - 1980) << 9) | (t.tm_mon << 5) | t.tm_mday))
 
 
+def zip_total(items):
+    """下面那个写出函数对这批条目会产出多少字节：正好当 Content-Length 用。"""
+    total = 0
+    for arc, _, size, _ in items:
+        nl = len(arc.encode("utf-8"))
+        total += 30 + nl + 20 + size + 24   # 本地头 + 数据 + 数据描述符
+        total += 46 + nl + 28               # 中央目录条目
+    total += 56 + 20 + 22                   # ZIP64 尾 + 定位器 + 传统尾
+    return total
+
+
 def zip_plan(base):
     """扫描目录，返回 (items, total_len)。
     item = (arcname, abspath_or_None, size, mtime)；目录条目 abspath 为 None。
@@ -372,13 +385,27 @@ def zip_plan(base):
             except OSError:
                 mt = time.time()
             items.append((arc, None, 0, mt))
-    total = 0
-    for arc, _, size, _ in items:
-        nl = len(arc.encode("utf-8"))
-        total += 30 + nl + 20 + size + 24   # 本地头 + 数据 + 数据描述符
-        total += 46 + nl + 28               # 中央目录条目
-    total += 56 + 20 + 22                   # ZIP64 尾 + 定位器 + 传统尾
-    return items, total
+    return items, zip_total(items)
+
+
+def zip_plan_many(bases):
+    """把选中的若干个文件和文件夹打成一个包，每个都按自己的名字放在最外层
+    （文件夹连同里面的目录一起保留）。断点缓存一律不进包。"""
+    items = []
+    for base in bases:
+        base = base.rstrip("/")
+        if os.path.isdir(base):
+            sub, _ = zip_plan(base)
+        elif os.path.isfile(base) and not base.endswith(".part"):
+            try:
+                stt = os.stat(base)
+            except OSError:
+                continue
+            sub = [(os.path.basename(base), base, stt.st_size, stt.st_mtime)]
+        else:
+            continue
+        items.extend(sub)
+    return items, zip_total(items)
 
 
 def zip_write(out, items):
@@ -562,9 +589,10 @@ def render_index(root_key, rel, entries, msg="", app=False):
     rows = ""
     if rel:
         up = parent_rel(rel)
-        rows += ('<tr><td><a href="/?root=%s&p=%s">📁 ..</a></td><td></td><td></td><td></td></tr>'
+        rows += ('<tr class="up"><td class="s"></td><td><a href="/?root=%s&p=%s">📁 ..</a></td>'
+                 '<td></td><td></td><td></td></tr>'
                  % (root_key, urllib.parse.quote(up)))
-    for name, is_dir, size, mtime in entries:
+    for name, is_dir, size, mtime, mtime_raw in entries:
         q = urllib.parse.quote(name)
         full = (rel + "/" + name).lstrip("/")
         qfull = urllib.parse.quote(full)
@@ -575,7 +603,9 @@ def render_index(root_key, rel, entries, msg="", app=False):
         jsfull = html.escape(qfull).replace("'", "\\'")
         dl = '/dl?root=%s&p=%s' % (root_key, qfull)
         dltip = "打包成 zip 下载" if is_dir else "下载文件"
-        rows += ('<tr><td><span class="ico">%s</span><a href="%s">%s</a></td>'
+        rows += ('<tr data-p="%s" data-n="%s" data-s="%d" data-t="%d" data-d="%d">'
+                 '<td class="s"><input type="checkbox" class="ck" title="勾上这一项" onclick="pick(this)"></td>'
+                 '<td><span class="ico">%s</span><a href="%s">%s</a></td>'
                  '<td class="size">%s</td><td class="date">%s</td>'
                  '<td class="ops">'
                  '<button class="opc" onclick="clipSel(\'copy\',\'%s\')" title="复制，然后到目标文件夹点「📋 粘贴」">复制</button>'
@@ -583,7 +613,8 @@ def render_index(root_key, rel, entries, msg="", app=False):
                  '<a class="btn" href="%s" title="%s">⬇ 下载</a>'
                  '<button onclick="rn(\'%s\')">重命名</button> '
                  '<button class="del" onclick="del_(\'%s\')">删除</button></td></tr>'
-                 % (icon, link, html.escape(name), size_s, mtime,
+                 % (qfull, qfull, 0 if is_dir else size, int(mtime_raw), 1 if is_dir else 0,
+                    icon, link, html.escape(name), size_s, mtime,
                     jsfull, jsfull, dl, dltip, jsfull, jsfull))
 
     msg_html = ('<div class="msg">%s</div>' % html.escape(msg)) if msg else ""
@@ -644,7 +675,7 @@ td.path{color:#7a8fa6;font-size:12px;max-width:300px;overflow:hidden;text-overfl
  main>table tbody,main>table tr,main>table td{display:block}
  main>table tr{background:#fff;border:1px solid #e6ebf1;border-radius:12px;padding:11px 12px 9px;margin-bottom:10px}
  main>table td{border:0;padding:0}
- main>table td:first-child{font-size:15.5px;line-height:1.45;word-break:break-all}
+ main>table td:nth-child(2){font-size:15.5px;line-height:1.45;word-break:break-all}
  main>table td.size,main>table td.date{display:inline-block;font-size:12px;color:#8b9aab;margin:3px 12px 0 0}
  main>table td.ops{display:flex;flex-wrap:wrap;gap:8px;margin-top:9px;white-space:normal;text-align:left}
  main>table td.ops button,main>table td.ops a.btn{flex:1 1 auto;min-height:40px;padding:9px 10px;font-size:13.5px;
@@ -852,6 +883,42 @@ html.dark .sres-hd .x{color:#7d8fa3}
 html.dark .sres table mark{background:#6b5416;color:#ffe9b0}
 html.dark td.path{color:#8b9aab}
 html.dark .bar.sbar .cb{color:#8b9aab}
+/* 排序（点表头，手机用旁边的选择框）和多选，一次打包 / 复制 / 移动 / 删除 */
+th.sort{cursor:pointer;user-select:none;white-space:nowrap}
+th.sort:hover,th.sort.on{color:#1a4d80}
+th.sort.on[data-dir=asc]::after{content:" ▲";font-size:10px}
+th.sort.on[data-dir=desc]::after{content:" ▼";font-size:10px}
+th.s,td.s{width:34px;text-align:center;padding-left:8px;padding-right:4px}
+td.s input.ck{width:17px;height:17px;cursor:pointer;vertical-align:-3px}
+tr.picked{background:#eaf4ff}
+tr.picked td{border-bottom-color:#d3e6fb}
+html.dark tr.picked{background:#1d2c3d}
+html.dark tr.picked td{border-bottom-color:#28425c}
+html.dark th.sort:hover,html.dark th.sort.on{color:#9fc7ee}
+.bar select{padding:7px 8px;font-size:13px;border:1px solid #ccd2da;border-radius:5px;background:#fff;color:#222}
+.selbar{display:none;gap:8px;flex-wrap:wrap;align-items:center;margin:10px 0;padding:8px 10px;
+ background:#eaf4ff;border:1px solid #b9d9f5;border-radius:8px}
+.selbar.on{display:flex}
+.selinfo{font-size:12.5px;color:#1a4d80;margin-right:auto}
+.selbar button{padding:6px 10px;font-size:12.5px;border:1px solid #ccd2da;border-radius:5px;background:#fff;cursor:pointer}
+.selbar button:hover{background:#f2f6fa;border-color:#a9c6e5}
+.selbar button.del{color:#c0392b}
+html.dark .selbar{background:#16222f;border-color:#28425c}
+html.dark .selinfo{color:#9fc7ee}
+html.dark .selbar button{background:#232c37;border-color:#33404e;color:#cfe0f2}
+html.dark .bar select{background:#232c37;border-color:#33404e;color:#cfe0f2}
+@media (max-width:760px){
+ .bar select{min-height:44px;font-size:14px;border-radius:8px}
+ main>table td.s{float:right;width:auto;margin:-2px -4px 0 8px;padding:0}
+ main>table td.s input.ck{width:22px;height:22px;vertical-align:-5px}
+ #selbar.on{position:fixed;left:0;right:0;bottom:0;z-index:81;margin:0;border:0;border-radius:0;
+  border-top:1px solid #e2e8ef;padding:8px 10px calc(8px + env(safe-area-inset-bottom));
+  background:#fff;box-shadow:0 -4px 16px #0001}
+ #selbar button{flex:1 1 auto;min-height:44px;font-size:13.5px;border-radius:10px}
+ #selinfo{width:100%;margin:0 0 2px}
+ body.selmode #mbar{display:none}
+ html.dark #selbar.on{background:#141a21;border-top-color:#28313c;box-shadow:0 -4px 16px #0006}
+}
 </style></head><body>
 <header><h1>🍌 BananaFileManager</h1>@@ROOTS@@<button id="wk" class="wk"
  onclick="awakeToggle()" title="不让这台设备（电脑 / 手机）空闲休眠、锁屏；10 分钟没有上传或文件操作会自动关掉">☕ 防休眠：关</button><button
@@ -875,13 +942,30 @@ html.dark .bar.sbar .cb{color:#8b9aab}
 <button class="go" onclick="doSearch()">搜索</button>
 <label class="cb" title="勾上后从这张卡的最外层开始找，不勾只搜当前目录和它下面的子目录"><input
  type="checkbox" id="sall"> 整张卡</label>
-<span id="sst" class="clipinfo"></span></div>
+<span id="sst" class="clipinfo"></span>
+<select id="sortsel" onchange="sortPick(this.value)" title="这个文件夹怎么排（文件夹总在前面）">
+<option value="name:asc">名称 A→Z</option>
+<option value="name:desc">名称 Z→A</option>
+<option value="size:desc">最大的在前</option>
+<option value="size:asc">最小的在前</option>
+<option value="time:desc">最新的在前</option>
+<option value="time:asc">最旧的在前</option>
+</select></div>
 <div id="sres" class="sres"></div>
-<table><thead><tr><th>名称</th><th>大小</th><th>修改时间</th><th style="text-align:right">操作</th></tr></thead>
+<div id="selbar" class="selbar">
+<span id="selinfo" class="selinfo"></span>
+<button onclick="selZip()" title="把选中的都打成一个 zip 下载">⬇ ZIP</button>
+<button onclick="selCopy()" title="复制选中的这些：打开目标文件夹再点「📋 粘贴」">复制</button>
+<button onclick="selMove()" title="移动选中的这些：打开目标文件夹再点「📋 粘贴」">移动</button>
+<button class="del" onclick="selDel()" title="删除选中的全部">删除</button>
+<button onclick="selClear()" title="取消选择">取消</button>
+</div>
+<table><thead><tr><th class="s"><input type="checkbox" id="ckall" title="选中这个文件夹里的全部" onclick="pickAll(this)"></th><th class="sort" data-k="name" onclick="sortBy('name')">名称</th><th class="sort" data-k="size" onclick="sortBy('size')">大小</th><th class="sort" data-k="time" onclick="sortBy('time')">修改时间</th><th style="text-align:right">操作</th></tr></thead>
 <tbody>@@ROWS@@</tbody></table>
 <p><small>HTTPS 自签证书首次访问请点「高级 → 继续访问」· 单次上传上限 @@MAXUP@@ · 根目录：卡1=/data，卡2=/run/sd2</small></p>
 </main>
 <div id="mbar"><button class="pri" onclick="document.getElementById('u').click()">⬆ 上传文件</button><button onclick="document.getElementById('ud').click()">📁 文件夹</button><button id="mpaste" class="off" disabled onclick="pasteClip()">📋 粘贴</button></div>
+<iframe name="zipframe" id="zipframe" style="display:none" title="ZIP 下载"></iframe>
 <div id="upbox">
   <div class="hd"><span id="upt">上传中</span><span class="pct" id="uppct">0%</span></div>
   <div class="track"><div class="fill" id="upfill"></div></div>
@@ -980,10 +1064,12 @@ function clipSel(mode,p){
  clipStore(CLIP={mode:mode,root:R,p:p,name:decodeURIComponent(p).split('/').pop(),ts:Date.now()});
  renderPaste();touchAct();
  st((mode==='move'?'已剪切：':'已复制：')+CLIP.name+'　→　打开目标文件夹后点「📋 粘贴」')}
+function clipList(){return (CLIP&&(CLIP.paths||(CLIP.p?[CLIP.p]:[])))||[]}
 function renderPaste(){
  let b=document.getElementById('paste'),i=document.getElementById('clipinfo'),m=document.getElementById('mpaste');
  if(!b)return;
- if(CLIP&&CLIP.p){
+ let has=clipList().length>0;
+ if(has){
   b.disabled=false;b.classList.remove('off');
   b.textContent=(CLIP.mode==='move')?'📋 粘贴（移动）':'📋 粘贴';
   b.title=(CLIP.mode==='move'?'移动':'复制')+'：'+CLIP.name;
@@ -994,28 +1080,40 @@ function renderPaste(){
   if(i)i.textContent=''}
  /* 手机吸底条上的粘贴键跟着一起亮 / 灰 */
  if(m){
-  if(CLIP&&CLIP.p){m.disabled=false;m.classList.remove('off');
+  if(has){m.disabled=false;m.classList.remove('off');
    m.textContent=(CLIP.mode==='move')?'📋 粘贴（移动）':'📋 粘贴'}
   else{m.disabled=true;m.classList.add('off');m.textContent='📋 粘贴'}}
 }
 function pasteClip(){
- if(!CLIP||!CLIP.p)return;
- let mv=(CLIP.mode==='move'),t0=Date.now();
+ let list=clipList();
+ if(!list.length)return;
+ let mv=(CLIP.mode==='move'),nm=CLIP.name,root=CLIP.root,to=P,i=0,bad=[],got='',t0=Date.now();
  touchAct();
- st('正在'+(mv?'移动':'复制')+'：'+CLIP.name+' …（大文件夹要等一会儿，先别关页面）');
- fetch('/'+(mv?'mv':'cp')+'?root='+encodeURIComponent(CLIP.root)
-   +'&toRoot='+encodeURIComponent(R)+'&p='+encodeURIComponent(CLIP.p)
-   +'&to='+encodeURIComponent(P))
-  .then(r=>r.json()).then(function(j){
-   if(j&&j.ok){
-    touchAct();
-    let s=((Date.now()-t0)/1000).toFixed(1)+' 秒';
-    st('已'+(mv?'移动':'复制')+'：'+(j.name||CLIP.name)+'（'+s+'）'
-      +((j.name&&j.name!==CLIP.name)?'　目标里已有同名，自动加了序号':''));
-    if(mv){CLIP=null;clipStore(null);renderPaste()}
-    setTimeout(refresh,900);   /* 留一点时间让人看清提示 */
-   }else st('失败：'+((j&&j.error)||'未知错误'))})
-  .catch(function(e){st('失败：'+((e&&e.message)||e))})}
+ if(list.length===1)st('正在'+(mv?'移动':'复制')+'：'+nm+' …（大文件夹要等一会儿，先别关页面）');
+ function step(){
+  if(i>=list.length){
+   let s=((Date.now()-t0)/1000).toFixed(1)+' 秒',n=list.length;
+   if(mv){CLIP=null;clipStore(null);renderPaste()}
+   if(bad.length)st('有 '+bad.length+' / '+n+' 项没做成（'+s+'）：'+bad.slice(0,3).join('，')
+     +(bad.length>3?' …':''));
+   else if(n===1)st('已'+(mv?'移动':'复制')+'：'+(got||nm)+'（'+s+'）'
+     +((got&&got!==nm)?'　目标里已有同名，自动加了序号':''));
+   else st('已'+(mv?'移动':'复制')+' '+n+' 项（'+s+'）');
+   setTimeout(refresh,900);   /* 留一点时间让人看清提示 */
+   return;
+  }
+  let p=list[i++];
+  if(list.length>1)st('正在'+(mv?'移动':'复制')+'：'+i+' / '+list.length+' …');
+  fetch('/'+(mv?'mv':'cp')+'?root='+encodeURIComponent(root)
+    +'&toRoot='+encodeURIComponent(R)+'&p='+encodeURIComponent(p)
+    +'&to='+encodeURIComponent(to))
+   .then(r=>r.json()).then(function(j){
+    if(j&&j.ok){if(j.name)got=j.name}
+    else bad.push(decodeURIComponent(p));
+    step()})
+   .catch(function(){bad.push(decodeURIComponent(p));step()});
+ }
+ step()}
 
 /* ---------- 深色主题：存在本地，刷新 / 换目录都保持 ---------- */
 const THKEY='bfm_theme';
@@ -1514,6 +1612,135 @@ function rn(p){let n=prompt('新名称:',decodeURIComponent(p).split('/').pop())
 function mkdir(){let n=document.getElementById('nd').value.trim();if(!n)return;
  fetch('/mk?root='+encodeURIComponent(R)+'&p='+encodeURIComponent(P)+'&n='+encodeURIComponent(n))
   .then(r=>r.json()).then(j=>{st(j.ok?'已创建':j.error);if(j.ok)setTimeout(refresh,300)})}
+/* ---------- 排序：行都在页面里了，直接排，文件夹永远在前面 ---------- */
+const SORTKEY='bfm_sort';
+let SORT='name:asc';
+function sortLoad(){try{let v=localStorage.getItem(SORTKEY);
+ if(v&&/^(name|size|time):(asc|desc)$/.test(v))SORT=v}catch(e){}}
+function sortSave(){try{localStorage.setItem(SORTKEY,SORT)}catch(e){}}
+function sortName(tr){let v=tr.getAttribute('data-n')||'';try{return decodeURIComponent(v)}catch(e){return v}}
+function sortRows(){
+ let tb=document.querySelector('main>table tbody');if(!tb)return;
+ let rows=[],all=tb.rows,i;
+ for(i=0;i<all.length;i++)if(all[i].getAttribute('data-p'))rows.push(all[i]);
+ if(!rows.length)return;
+ let k=SORT.split(':')[0],d=SORT.split(':')[1];
+ rows.sort(function(a,b){
+  let da=a.getAttribute('data-d')==='1',db=b.getAttribute('data-d')==='1';
+  if(da!==db)return da?-1:1;                      /* 不管按什么排，文件夹都在前 */
+  let r=0;
+  if(k==='size')r=(+a.getAttribute('data-s'))-(+b.getAttribute('data-s'));
+  else if(k==='time')r=(+a.getAttribute('data-t'))-(+b.getAttribute('data-t'));
+  if(!r)r=String(sortName(a)).localeCompare(String(sortName(b)),undefined,{numeric:true,sensitivity:'base'});
+  return d==='desc'?-r:r});
+ for(i=0;i<rows.length;i++)tb.appendChild(rows[i]);   /* 「..」不在这个列表里，所以留在最上面 */
+ sortMark();
+}
+function sortMark(){
+ let ths=document.querySelectorAll('main>table th.sort'),i;
+ for(i=0;i<ths.length;i++){
+  let th=ths[i],on=(SORT.split(':')[0]===th.getAttribute('data-k'));
+  th.className=on?'sort on':'sort';
+  th.setAttribute('data-dir',on?SORT.split(':')[1]:'');
+ }
+ let sel=document.getElementById('sortsel');if(sel)sel.value=SORT;
+}
+function sortBy(k){let d=(SORT.split(':')[0]===k&&SORT.split(':')[1]==='asc')?'desc':'asc';
+ SORT=k+':'+d;sortSave();sortRows()}
+function sortPick(v){SORT=v;sortSave();sortRows()}
+
+/* ---------- 多选：勾几项，然后一次打包 / 复制 / 移动 / 删除 ---------- */
+let PICK={};
+function pickList(){let out=[];for(let k in PICK)if(PICK[k])out.push(k);return out}
+function pickN(){return pickList().length}
+function pick(el){
+ let tr=el.closest('tr');if(!tr)return;
+ let p=tr.getAttribute('data-p');
+ if(el.checked)PICK[p]=1;else delete PICK[p];
+ tr.classList.toggle('picked',el.checked);
+ renderSel();
+}
+function pickAll(el){
+ let rows=document.querySelectorAll('main>table tbody tr[data-p]'),i;
+ for(i=0;i<rows.length;i++){
+  let b=rows[i].querySelector('td.s input.ck'),p=rows[i].getAttribute('data-p');
+  if(!b)continue;
+  b.checked=!!el.checked;
+  if(el.checked)PICK[p]=1;else delete PICK[p];
+  rows[i].classList.toggle('picked',!!el.checked);
+ }
+ renderSel();
+}
+function selClear(){
+ PICK={};
+ let rows=document.querySelectorAll('main>table tbody tr[data-p]'),i;
+ for(i=0;i<rows.length;i++){
+  let b=rows[i].querySelector('td.s input.ck');
+  if(b)b.checked=false;
+  rows[i].classList.remove('picked');
+ }
+ let a=document.getElementById('ckall');if(a)a.checked=false;
+ renderSel();
+}
+function renderSel(){
+ let n=pickN(),bar=document.getElementById('selbar'),inf=document.getElementById('selinfo'),
+     a=document.getElementById('ckall'),rows=document.querySelectorAll('main>table tbody tr[data-p]').length;
+ if(bar)bar.classList.toggle('on',n>0);
+ document.body.classList.toggle('selmode',n>0);
+ if(inf)inf.textContent=(n>0?n+' 项已选':'');
+ if(a)a.checked=(n>0&&n===rows);
+}
+function selZip(){
+ let l=pickList();if(!l.length)return;
+ touchAct();
+ st('正在打包 '+l.length+' 项 …（在掌机上生成，下载会自动开始）');
+ let f=document.getElementById('zipform');
+ if(f&&f.parentNode)f.parentNode.removeChild(f);
+ f=document.createElement('form');
+ f.id='zipform';f.method='POST';f.action='/dlzip?root='+encodeURIComponent(R);
+ f.target='zipframe';f.style.display='none';
+ for(let i=0;i<l.length;i++){
+  let h=document.createElement('input');
+  h.type='hidden';h.name='p';h.value=l[i];f.appendChild(h);
+ }
+ document.body.appendChild(f);f.submit();
+}
+function selDel(){
+ let l=pickList();if(!l.length)return;
+ if(!confirm('删除 '+l.length+' 项？删掉就找不回来了。'))return;
+ touchAct();
+ let i=0,bad=[];
+ function step(){
+  if(i>=l.length){
+   let n=l.length;
+   selClear();
+   if(bad.length)st('删掉了 '+(n-bad.length)+' / '+n+' 项，失败：'+bad.slice(0,3).join('，')
+     +(bad.length>3?' …':''));
+   else st('已删除 '+n+' 项');
+   setTimeout(refresh,600);
+   return;
+  }
+  let p=l[i++];
+  if(l.length>1)st('正在删除 '+i+' / '+l.length+' …');
+  fetch('/del?root='+encodeURIComponent(R)+'&p='+encodeURIComponent(p))
+   .then(r=>r.json()).then(function(j){
+    if(!j||!j.ok)bad.push(decodeURIComponent(p));
+    step()})
+   .catch(function(){bad.push(decodeURIComponent(p));step()});
+ }
+ step();
+}
+function clipMany(mode){
+ let l=pickList();if(!l.length)return;
+ let n=l.length;
+ clipStore(CLIP={mode:mode,root:R,paths:l,ts:Date.now(),name:n+' 项'});
+ renderPaste();selClear();
+ st('已选中 '+n+' 项（'+(mode==='move'?'剪切':'复制')+'），打开目标文件夹点「📋 粘贴」');
+}
+function selCopy(){clipMany('copy')}
+function selMove(){clipMany('move')}
+sortLoad();sortRows();renderPaste();renderSel();
+
 /* ---------- 搜索：后端递归比对文件名，结果留在本页，不打断上传 ---------- */
 let SREQ=0;
 function hlName(s,q){
@@ -1693,7 +1920,7 @@ rsMaybe();
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
-    server_version = "BananaFileManager/2.1"
+    server_version = "BananaFileManager/2.1.1"
     # 读超时：客户端宣称的长度比实际发的多时，别把线程吊死在那里
     timeout = 120
 
@@ -1724,6 +1951,41 @@ class Handler(http.server.BaseHTTPRequestHandler):
         q = urllib.parse.parse_qs(u.query)
         root_key = (q.get("root") or ["card1"])[0]
         rel = (q.get("p") or [""])[0]
+
+        if u.path == "/dlzip":
+            # 批量下载：页面按选中的每一项发一个 p=（一串路径塞进 URL 会太长），
+            # 后端把它们打成一个 zip 流回来
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                length = 0
+            if length <= 0 or length > 1 << 20:
+                return self._json({"ok": False, "error": "没有选中任何东西"}, 400)
+            raw = self.rfile.read(length).decode("utf-8", "replace")
+            picked = urllib.parse.parse_qs(raw, keep_blank_values=True).get("p") or []
+            bases = []
+            for one in picked[:2000]:         # 封顶，别让一个请求把掌机占死
+                full = real_path(root_key, one)
+                if full and os.path.exists(full):
+                    bases.append(full)
+            if not bases:
+                return self._json({"ok": False, "error": "没有选中任何东西"}, 404)
+            items, total = zip_plan_many(bases)
+            if len(bases) == 1:
+                name = (os.path.basename(bases[0].rstrip("/")) or "selection") + ".zip"
+            else:
+                name = "selection-%d.zip" % len(bases)
+            self.send_response(200)
+            self.send_header("Content-Type", "application/zip")
+            self.send_header("Content-Disposition", 'attachment; filename*=UTF-8\'\'%s'
+                             % urllib.parse.quote(name))
+            self.send_header("Content-Length", str(total))
+            self.end_headers()
+            try:
+                zip_write(self.wfile, items)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+            return
 
         if u.path == "/up":
             p = real_path(root_key, rel)
@@ -2009,7 +2271,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     stt = os.stat(fp)
                     entries.append((n, os.path.isdir(fp), stt.st_size,
                                     __import__("time").strftime("%m-%d %H:%M",
-                                                                __import__("time").localtime(stt.st_mtime))))
+                                                                __import__("time").localtime(stt.st_mtime)),
+                                    stt.st_mtime))
                 except OSError:
                     pass
             cookie = self.headers.get("Cookie", "") or ""

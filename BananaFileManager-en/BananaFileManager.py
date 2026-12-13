@@ -12,6 +12,8 @@ else changes. The certificate looks unsafe to a browser: Advanced > Proceed.
 
 Features: browse, download, upload (multi-select), delete, rename, make folder.
 Two roots to switch between: card 1 (/data) and card 2 (/run/sd2, only when inserted).
+Rows sort by name, size or modified time (folders stay on top), and several can be
+ticked off for one ZIP download, or for one copy, move or delete.
 """
 import os
 import sys
@@ -347,6 +349,17 @@ def _dos_time(ts):
             (((t.tm_year - 1980) << 9) | (t.tm_mon << 5) | t.tm_mday))
 
 
+def zip_total(items):
+    """Byte count the writer below will produce for these items: it doubles as Content-Length."""
+    total = 0
+    for arc, _, size, _ in items:
+        nl = len(arc.encode("utf-8"))
+        total += 30 + nl + 20 + size + 24   # local header + data + data descriptor
+        total += 46 + nl + 28               # central directory entry
+    total += 56 + 20 + 22                   # ZIP64 trailer + locator + classic trailer
+    return total
+
+
 def zip_plan(base):
     """Walk the tree and return (items, total_len).
     item = (arcname, abspath_or_None, size, mtime); abspath is None for directory entries.
@@ -375,13 +388,27 @@ def zip_plan(base):
             except OSError:
                 mt = time.time()
             items.append((arc, None, 0, mt))
-    total = 0
-    for arc, _, size, _ in items:
-        nl = len(arc.encode("utf-8"))
-        total += 30 + nl + 20 + size + 24   # local header + data + data descriptor
-        total += 46 + nl + 28               # central directory entry
-    total += 56 + 20 + 22                   # ZIP64 trailer + locator + classic trailer
-    return items, total
+    return items, zip_total(items)
+
+
+def zip_plan_many(bases):
+    """One archive for several selected files and folders, each at the top level under its
+    own name (a folder keeps its tree). Resume caches never go in."""
+    items = []
+    for base in bases:
+        base = base.rstrip("/")
+        if os.path.isdir(base):
+            sub, _ = zip_plan(base)
+        elif os.path.isfile(base) and not base.endswith(".part"):
+            try:
+                stt = os.stat(base)
+            except OSError:
+                continue
+            sub = [(os.path.basename(base), base, stt.st_size, stt.st_mtime)]
+        else:
+            continue
+        items.extend(sub)
+    return items, zip_total(items)
 
 
 def zip_write(out, items):
@@ -565,9 +592,10 @@ def render_index(root_key, rel, entries, msg="", app=False):
     rows = ""
     if rel:
         up = parent_rel(rel)
-        rows += ('<tr><td><a href="/?root=%s&p=%s">📁 ..</a></td><td></td><td></td><td></td></tr>'
+        rows += ('<tr class="up"><td class="s"></td><td><a href="/?root=%s&p=%s">📁 ..</a></td>'
+                 '<td></td><td></td><td></td></tr>'
                  % (root_key, urllib.parse.quote(up)))
-    for name, is_dir, size, mtime in entries:
+    for name, is_dir, size, mtime, mtime_raw in entries:
         q = urllib.parse.quote(name)
         full = (rel + "/" + name).lstrip("/")
         qfull = urllib.parse.quote(full)
@@ -578,7 +606,9 @@ def render_index(root_key, rel, entries, msg="", app=False):
         jsfull = html.escape(qfull).replace("'", "\\'")
         dl = '/dl?root=%s&p=%s' % (root_key, qfull)
         dltip = "Download as zip" if is_dir else "Download file"
-        rows += ('<tr><td><span class="ico">%s</span><a href="%s">%s</a></td>'
+        rows += ('<tr data-p="%s" data-n="%s" data-s="%d" data-t="%d" data-d="%d">'
+                 '<td class="s"><input type="checkbox" class="ck" title="Select this one" onclick="pick(this)"></td>'
+                 '<td><span class="ico">%s</span><a href="%s">%s</a></td>'
                  '<td class="size">%s</td><td class="date">%s</td>'
                  '<td class="ops">'
                  '<button class="opc" onclick="clipSel(\'copy\',\'%s\')" title="Copy, then open the target folder and click Paste">Copy</button>'
@@ -586,7 +616,8 @@ def render_index(root_key, rel, entries, msg="", app=False):
                  '<a class="btn" href="%s" title="%s">⬇ Download</a>'
                  '<button onclick="rn(\'%s\')">Rename</button> '
                  '<button class="del" onclick="del_(\'%s\')">Delete</button></td></tr>'
-                 % (icon, link, html.escape(name), size_s, mtime,
+                 % (qfull, qfull, 0 if is_dir else size, int(mtime_raw), 1 if is_dir else 0,
+                    icon, link, html.escape(name), size_s, mtime,
                     jsfull, jsfull, dl, dltip, jsfull, jsfull))
 
     msg_html = ('<div class="msg">%s</div>' % html.escape(msg)) if msg else ""
@@ -647,7 +678,7 @@ td.path{color:#7a8fa6;font-size:12px;max-width:300px;overflow:hidden;text-overfl
  main>table tbody,main>table tr,main>table td{display:block}
  main>table tr{background:#fff;border:1px solid #e6ebf1;border-radius:12px;padding:11px 12px 9px;margin-bottom:10px}
  main>table td{border:0;padding:0}
- main>table td:first-child{font-size:15.5px;line-height:1.45;word-break:break-all}
+ main>table td:nth-child(2){font-size:15.5px;line-height:1.45;word-break:break-all}
  main>table td.size,main>table td.date{display:inline-block;font-size:12px;color:#8b9aab;margin:3px 12px 0 0}
  main>table td.ops{display:flex;flex-wrap:wrap;gap:8px;margin-top:9px;white-space:normal;text-align:left}
  main>table td.ops button,main>table td.ops a.btn{flex:1 1 auto;min-height:40px;padding:9px 10px;font-size:13.5px;
@@ -855,6 +886,42 @@ html.dark .sres-hd .x{color:#7d8fa3}
 html.dark .sres table mark{background:#6b5416;color:#ffe9b0}
 html.dark td.path{color:#8b9aab}
 html.dark .bar.sbar .cb{color:#8b9aab}
+/* sorting (click a header, or the picker on a phone) and multi-select for one ZIP / copy / move / delete */
+th.sort{cursor:pointer;user-select:none;white-space:nowrap}
+th.sort:hover,th.sort.on{color:#1a4d80}
+th.sort.on[data-dir=asc]::after{content:" ▲";font-size:10px}
+th.sort.on[data-dir=desc]::after{content:" ▼";font-size:10px}
+th.s,td.s{width:34px;text-align:center;padding-left:8px;padding-right:4px}
+td.s input.ck{width:17px;height:17px;cursor:pointer;vertical-align:-3px}
+tr.picked{background:#eaf4ff}
+tr.picked td{border-bottom-color:#d3e6fb}
+html.dark tr.picked{background:#1d2c3d}
+html.dark tr.picked td{border-bottom-color:#28425c}
+html.dark th.sort:hover,html.dark th.sort.on{color:#9fc7ee}
+.bar select{padding:7px 8px;font-size:13px;border:1px solid #ccd2da;border-radius:5px;background:#fff;color:#222}
+.selbar{display:none;gap:8px;flex-wrap:wrap;align-items:center;margin:10px 0;padding:8px 10px;
+ background:#eaf4ff;border:1px solid #b9d9f5;border-radius:8px}
+.selbar.on{display:flex}
+.selinfo{font-size:12.5px;color:#1a4d80;margin-right:auto}
+.selbar button{padding:6px 10px;font-size:12.5px;border:1px solid #ccd2da;border-radius:5px;background:#fff;cursor:pointer}
+.selbar button:hover{background:#f2f6fa;border-color:#a9c6e5}
+.selbar button.del{color:#c0392b}
+html.dark .selbar{background:#16222f;border-color:#28425c}
+html.dark .selinfo{color:#9fc7ee}
+html.dark .selbar button{background:#232c37;border-color:#33404e;color:#cfe0f2}
+html.dark .bar select{background:#232c37;border-color:#33404e;color:#cfe0f2}
+@media (max-width:760px){
+ .bar select{min-height:44px;font-size:14px;border-radius:8px}
+ main>table td.s{float:right;width:auto;margin:-2px -4px 0 8px;padding:0}
+ main>table td.s input.ck{width:22px;height:22px;vertical-align:-5px}
+ #selbar.on{position:fixed;left:0;right:0;bottom:0;z-index:81;margin:0;border:0;border-radius:0;
+  border-top:1px solid #e2e8ef;padding:8px 10px calc(8px + env(safe-area-inset-bottom));
+  background:#fff;box-shadow:0 -4px 16px #0001}
+ #selbar button{flex:1 1 auto;min-height:44px;font-size:13.5px;border-radius:10px}
+ #selinfo{width:100%;margin:0 0 2px}
+ body.selmode #mbar{display:none}
+ html.dark #selbar.on{background:#141a21;border-top-color:#28313c;box-shadow:0 -4px 16px #0006}
+}
 </style></head><body>
 <header><h1>🍌 BananaFileManager</h1>@@ROOTS@@<button id="wk" class="wk"
  onclick="awakeToggle()" title="Keep this device (PC / phone) from idling into sleep or a lock screen; turns itself off after 10 minutes without uploads or file activity">☕ Sleep guard: off</button><button
@@ -878,13 +945,30 @@ html.dark .bar.sbar .cb{color:#8b9aab}
 <button class="go" onclick="doSearch()">Search</button>
 <label class="cb" title="Tick to search from the top of the card; leave it off to search only this folder and below"><input
  type="checkbox" id="sall"> Whole card</label>
-<span id="sst" class="clipinfo"></span></div>
+<span id="sst" class="clipinfo"></span>
+<select id="sortsel" onchange="sortPick(this.value)" title="How to order this folder (folders stay on top either way)">
+<option value="name:asc">Name A-Z</option>
+<option value="name:desc">Name Z-A</option>
+<option value="size:desc">Biggest first</option>
+<option value="size:asc">Smallest first</option>
+<option value="time:desc">Newest first</option>
+<option value="time:asc">Oldest first</option>
+</select></div>
 <div id="sres" class="sres"></div>
-<table><thead><tr><th>Name</th><th>Size</th><th>Modified</th><th style="text-align:right">Actions</th></tr></thead>
+<div id="selbar" class="selbar">
+<span id="selinfo" class="selinfo"></span>
+<button onclick="selZip()" title="Everything selected, in one ZIP">⬇ ZIP</button>
+<button onclick="selCopy()" title="Copy the selected items: open the target folder, then Paste">Copy</button>
+<button onclick="selMove()" title="Move the selected items: open the target folder, then Paste">Move</button>
+<button class="del" onclick="selDel()" title="Delete everything selected">Delete</button>
+<button onclick="selClear()" title="Clear the selection">Clear</button>
+</div>
+<table><thead><tr><th class="s"><input type="checkbox" id="ckall" title="Select everything in this folder" onclick="pickAll(this)"></th><th class="sort" data-k="name" onclick="sortBy('name')">Name</th><th class="sort" data-k="size" onclick="sortBy('size')">Size</th><th class="sort" data-k="time" onclick="sortBy('time')">Modified</th><th style="text-align:right">Actions</th></tr></thead>
 <tbody>@@ROWS@@</tbody></table>
 <p><small>On the first HTTPS visit click Advanced → Proceed · upload limit @@MAXUP@@ · roots: card1=/data, card2=/run/sd2</small></p>
 </main>
 <div id="mbar"><button class="pri" onclick="document.getElementById('u').click()">⬆ Upload files</button><button onclick="document.getElementById('ud').click()">📁 Folder</button><button id="mpaste" class="off" disabled onclick="pasteClip()">📋 Paste</button></div>
+<iframe name="zipframe" id="zipframe" style="display:none" title="ZIP download"></iframe>
 <div id="upbox">
   <div class="hd"><span id="upt">Uploading</span><span class="pct" id="uppct">0%</span></div>
   <div class="track"><div class="fill" id="upfill"></div></div>
@@ -983,10 +1067,12 @@ function clipSel(mode,p){
  clipStore(CLIP={mode:mode,root:R,p:p,name:decodeURIComponent(p).split('/').pop(),ts:Date.now()});
  renderPaste();touchAct();
  st((mode==='move'?'Cut: ':'Copied: ')+CLIP.name+' -> open the target folder and click Paste')}
+function clipList(){return (CLIP&&(CLIP.paths||(CLIP.p?[CLIP.p]:[])))||[]}
 function renderPaste(){
  let b=document.getElementById('paste'),i=document.getElementById('clipinfo'),m=document.getElementById('mpaste');
  if(!b)return;
- if(CLIP&&CLIP.p){
+ let has=clipList().length>0;
+ if(has){
   b.disabled=false;b.classList.remove('off');
   b.textContent=(CLIP.mode==='move')?'📋 Paste (move)':'📋 Paste';
   b.title=(CLIP.mode==='move'?'Move':'Copy')+': '+CLIP.name;
@@ -997,28 +1083,40 @@ function renderPaste(){
   if(i)i.textContent=''}
  /* the paste key on the phone bottom bar lights up / greys out with it */
  if(m){
-  if(CLIP&&CLIP.p){m.disabled=false;m.classList.remove('off');
+  if(has){m.disabled=false;m.classList.remove('off');
    m.textContent=(CLIP.mode==='move')?'📋 Paste (move)':'📋 Paste'}
   else{m.disabled=true;m.classList.add('off');m.textContent='📋 Paste'}}
 }
 function pasteClip(){
- if(!CLIP||!CLIP.p)return;
- let mv=(CLIP.mode==='move'),t0=Date.now();
+ let list=clipList();
+ if(!list.length)return;
+ let mv=(CLIP.mode==='move'),nm=CLIP.name,root=CLIP.root,to=P,i=0,bad=[],got='',t0=Date.now();
  touchAct();
- st('Working: '+(mv?'move':'copy')+': '+CLIP.name+' … (a big folder takes a moment, do not close the page)');
- fetch('/'+(mv?'mv':'cp')+'?root='+encodeURIComponent(CLIP.root)
-   +'&toRoot='+encodeURIComponent(R)+'&p='+encodeURIComponent(CLIP.p)
-   +'&to='+encodeURIComponent(P))
-  .then(r=>r.json()).then(function(j){
-   if(j&&j.ok){
-    touchAct();
-    let s=((Date.now()-t0)/1000).toFixed(1)+' s';
-    st('Done: '+(mv?'move':'copy')+': '+(j.name||CLIP.name)+' ('+s+')'
-      +((j.name&&j.name!==CLIP.name)?' - a name clash in the target, a number was added':''));
-    if(mv){CLIP=null;clipStore(null);renderPaste()}
-    setTimeout(refresh,900);   /* leave the message up long enough to read */
-   }else st('Failed: '+((j&&j.error)||'unknown error'))})
-  .catch(function(e){st('Failed: '+((e&&e.message)||e))})}
+ if(list.length===1)st('Working: '+(mv?'move':'copy')+': '+nm+' … (a big folder takes a moment, do not close the page)');
+ function step(){
+  if(i>=list.length){
+   let s=((Date.now()-t0)/1000).toFixed(1)+' s',n=list.length;
+   if(mv){CLIP=null;clipStore(null);renderPaste()}
+   if(bad.length)st('Failed on '+bad.length+' of '+n+' ('+s+'): '+bad.slice(0,3).join(', ')
+     +(bad.length>3?' …':''));
+   else if(n===1)st('Done: '+(mv?'move':'copy')+': '+(got||nm)+' ('+s+')'
+     +((got&&got!==nm)?' - a name clash in the target, a number was added':''));
+   else st('Done: '+(mv?'moved':'copied')+' '+n+' items ('+s+')');
+   setTimeout(refresh,900);   /* leave the message up long enough to read */
+   return;
+  }
+  let p=list[i++];
+  if(list.length>1)st((mv?'Moving ':'Copying ')+i+' / '+list.length+' …');
+  fetch('/'+(mv?'mv':'cp')+'?root='+encodeURIComponent(root)
+    +'&toRoot='+encodeURIComponent(R)+'&p='+encodeURIComponent(p)
+    +'&to='+encodeURIComponent(to))
+   .then(r=>r.json()).then(function(j){
+    if(j&&j.ok){if(j.name)got=j.name}
+    else bad.push(decodeURIComponent(p));
+    step()})
+   .catch(function(){bad.push(decodeURIComponent(p));step()});
+ }
+ step()}
 
 /* ---------- dark theme: stored locally, survives reloads and folder changes ---------- */
 const THKEY='bfm_theme';
@@ -1517,6 +1615,135 @@ function rn(p){let n=prompt('New name:',decodeURIComponent(p).split('/').pop());
 function mkdir(){let n=document.getElementById('nd').value.trim();if(!n)return;
  fetch('/mk?root='+encodeURIComponent(R)+'&p='+encodeURIComponent(P)+'&n='+encodeURIComponent(n))
   .then(r=>r.json()).then(j=>{st(j.ok?'Created':j.error);if(j.ok)setTimeout(refresh,300)})}
+/* ---------- sorting: the rows are already here, so it happens in the page, folders on top ---------- */
+const SORTKEY='bfm_sort';
+let SORT='name:asc';
+function sortLoad(){try{let v=localStorage.getItem(SORTKEY);
+ if(v&&/^(name|size|time):(asc|desc)$/.test(v))SORT=v}catch(e){}}
+function sortSave(){try{localStorage.setItem(SORTKEY,SORT)}catch(e){}}
+function sortName(tr){let v=tr.getAttribute('data-n')||'';try{return decodeURIComponent(v)}catch(e){return v}}
+function sortRows(){
+ let tb=document.querySelector('main>table tbody');if(!tb)return;
+ let rows=[],all=tb.rows,i;
+ for(i=0;i<all.length;i++)if(all[i].getAttribute('data-p'))rows.push(all[i]);
+ if(!rows.length)return;
+ let k=SORT.split(':')[0],d=SORT.split(':')[1];
+ rows.sort(function(a,b){
+  let da=a.getAttribute('data-d')==='1',db=b.getAttribute('data-d')==='1';
+  if(da!==db)return da?-1:1;                      /* folders first, whatever the key */
+  let r=0;
+  if(k==='size')r=(+a.getAttribute('data-s'))-(+b.getAttribute('data-s'));
+  else if(k==='time')r=(+a.getAttribute('data-t'))-(+b.getAttribute('data-t'));
+  if(!r)r=String(sortName(a)).localeCompare(String(sortName(b)),undefined,{numeric:true,sensitivity:'base'});
+  return d==='desc'?-r:r});
+ for(i=0;i<rows.length;i++)tb.appendChild(rows[i]);   /* ".." is not in the list, so it stays above */
+ sortMark();
+}
+function sortMark(){
+ let ths=document.querySelectorAll('main>table th.sort'),i;
+ for(i=0;i<ths.length;i++){
+  let th=ths[i],on=(SORT.split(':')[0]===th.getAttribute('data-k'));
+  th.className=on?'sort on':'sort';
+  th.setAttribute('data-dir',on?SORT.split(':')[1]:'');
+ }
+ let sel=document.getElementById('sortsel');if(sel)sel.value=SORT;
+}
+function sortBy(k){let d=(SORT.split(':')[0]===k&&SORT.split(':')[1]==='asc')?'desc':'asc';
+ SORT=k+':'+d;sortSave();sortRows()}
+function sortPick(v){SORT=v;sortSave();sortRows()}
+
+/* ---------- multi-select: tick several, then one ZIP / copy / move / delete ---------- */
+let PICK={};
+function pickList(){let out=[];for(let k in PICK)if(PICK[k])out.push(k);return out}
+function pickN(){return pickList().length}
+function pick(el){
+ let tr=el.closest('tr');if(!tr)return;
+ let p=tr.getAttribute('data-p');
+ if(el.checked)PICK[p]=1;else delete PICK[p];
+ tr.classList.toggle('picked',el.checked);
+ renderSel();
+}
+function pickAll(el){
+ let rows=document.querySelectorAll('main>table tbody tr[data-p]'),i;
+ for(i=0;i<rows.length;i++){
+  let b=rows[i].querySelector('td.s input.ck'),p=rows[i].getAttribute('data-p');
+  if(!b)continue;
+  b.checked=!!el.checked;
+  if(el.checked)PICK[p]=1;else delete PICK[p];
+  rows[i].classList.toggle('picked',!!el.checked);
+ }
+ renderSel();
+}
+function selClear(){
+ PICK={};
+ let rows=document.querySelectorAll('main>table tbody tr[data-p]'),i;
+ for(i=0;i<rows.length;i++){
+  let b=rows[i].querySelector('td.s input.ck');
+  if(b)b.checked=false;
+  rows[i].classList.remove('picked');
+ }
+ let a=document.getElementById('ckall');if(a)a.checked=false;
+ renderSel();
+}
+function renderSel(){
+ let n=pickN(),bar=document.getElementById('selbar'),inf=document.getElementById('selinfo'),
+     a=document.getElementById('ckall'),rows=document.querySelectorAll('main>table tbody tr[data-p]').length;
+ if(bar)bar.classList.toggle('on',n>0);
+ document.body.classList.toggle('selmode',n>0);
+ if(inf)inf.textContent=(n===1?'1 item selected':n+' items selected');
+ if(a)a.checked=(n>0&&n===rows);
+}
+function selZip(){
+ let l=pickList();if(!l.length)return;
+ touchAct();
+ st('Zipping '+l.length+(l.length===1?' item':' items')+' … (the device builds it, the download starts on its own)');
+ let f=document.getElementById('zipform');
+ if(f&&f.parentNode)f.parentNode.removeChild(f);
+ f=document.createElement('form');
+ f.id='zipform';f.method='POST';f.action='/dlzip?root='+encodeURIComponent(R);
+ f.target='zipframe';f.style.display='none';
+ for(let i=0;i<l.length;i++){
+  let h=document.createElement('input');
+  h.type='hidden';h.name='p';h.value=l[i];f.appendChild(h);
+ }
+ document.body.appendChild(f);f.submit();
+}
+function selDel(){
+ let l=pickList();if(!l.length)return;
+ if(!confirm('Delete '+l.length+(l.length===1?' item':' items')+'? This cannot be undone.'))return;
+ touchAct();
+ let i=0,bad=[];
+ function step(){
+  if(i>=l.length){
+   let n=l.length;
+   selClear();
+   if(bad.length)st('Deleted '+(n-bad.length)+' of '+n+'; failed: '+bad.slice(0,3).join(', ')
+     +(bad.length>3?' …':''));
+   else st('Deleted '+n+(n===1?' item':' items'));
+   setTimeout(refresh,600);
+   return;
+  }
+  let p=l[i++];
+  if(l.length>1)st('Deleting '+i+' / '+l.length+' …');
+  fetch('/del?root='+encodeURIComponent(R)+'&p='+encodeURIComponent(p))
+   .then(r=>r.json()).then(function(j){
+    if(!j||!j.ok)bad.push(decodeURIComponent(p));
+    step()})
+   .catch(function(){bad.push(decodeURIComponent(p));step()});
+ }
+ step();
+}
+function clipMany(mode){
+ let l=pickList();if(!l.length)return;
+ let n=l.length;
+ clipStore(CLIP={mode:mode,root:R,paths:l,ts:Date.now(),name:n+(n===1?' item':' items')});
+ renderPaste();selClear();
+ st((mode==='move'?'Cut ':'Copied ')+n+(n===1?' item':' items')+' -> open the target folder and click Paste');
+}
+function selCopy(){clipMany('copy')}
+function selMove(){clipMany('move')}
+sortLoad();sortRows();renderPaste();renderSel();
+
 /* ---------- search: the server walks names, results stay on this page ---------- */
 let SREQ=0;
 function hlName(s,q){
@@ -1696,7 +1923,7 @@ rsMaybe();
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
-    server_version = "BananaFileManager/2.1"
+    server_version = "BananaFileManager/2.1.1"
     # read timeout: when a client claims more bytes than it sends, do not hang the thread
     timeout = 120
 
@@ -1727,6 +1954,41 @@ class Handler(http.server.BaseHTTPRequestHandler):
         q = urllib.parse.parse_qs(u.query)
         root_key = (q.get("root") or ["card1"])[0]
         rel = (q.get("p") or [""])[0]
+
+        if u.path == "/dlzip":
+            # batch download: the page posts one p= per selected file or folder (a list of
+            # paths would be too long for a URL), and gets back one archive of them
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                length = 0
+            if length <= 0 or length > 1 << 20:
+                return self._json({"ok": False, "error": "nothing selected"}, 400)
+            raw = self.rfile.read(length).decode("utf-8", "replace")
+            picked = urllib.parse.parse_qs(raw, keep_blank_values=True).get("p") or []
+            bases = []
+            for one in picked[:2000]:         # a cap, so one request cannot pin the device
+                full = real_path(root_key, one)
+                if full and os.path.exists(full):
+                    bases.append(full)
+            if not bases:
+                return self._json({"ok": False, "error": "nothing selected"}, 404)
+            items, total = zip_plan_many(bases)
+            if len(bases) == 1:
+                name = (os.path.basename(bases[0].rstrip("/")) or "selection") + ".zip"
+            else:
+                name = "selection-%d.zip" % len(bases)
+            self.send_response(200)
+            self.send_header("Content-Type", "application/zip")
+            self.send_header("Content-Disposition", 'attachment; filename*=UTF-8\'\'%s'
+                             % urllib.parse.quote(name))
+            self.send_header("Content-Length", str(total))
+            self.end_headers()
+            try:
+                zip_write(self.wfile, items)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+            return
 
         if u.path == "/up":
             p = real_path(root_key, rel)
@@ -2012,7 +2274,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     stt = os.stat(fp)
                     entries.append((n, os.path.isdir(fp), stt.st_size,
                                     __import__("time").strftime("%m-%d %H:%M",
-                                                                __import__("time").localtime(stt.st_mtime))))
+                                                                __import__("time").localtime(stt.st_mtime)),
+                                    stt.st_mtime))
                 except OSError:
                     pass
             cookie = self.headers.get("Cookie", "") or ""

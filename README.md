@@ -75,7 +75,7 @@ the first start instead.
 ## Store 版 / The Store package
 
 ```sh
-python3 tools/make-store-package.py 2.1      # -> dist/BananaFileManager-2.1-aarch64.zip
+python3 tools/make-store-package.py 2.1.1    # -> dist/BananaFileManager-2.1.1-aarch64.zip
 ```
 
 BananaOS 的 App Store 装的是这个包：服务器 + `launch.sh` / `stop.sh` + `VERSION` +

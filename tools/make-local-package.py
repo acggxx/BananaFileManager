@@ -13,8 +13,13 @@ Unlike the Store package this is the complete folder, so nothing else has to be
 installed: `unzip` it into /data and /data/BananaFileManager works, `sh
 start.sh` brings the server up. __pycache__ and install.sh are left out: the
 first is machine noise, the second is for the tar.gz flow this replaces.
+
+The README travels with the package, but its screenshot section does not: the
+pictures live in docs/screenshots/ at the repo root and would be dead links
+inside the zip, so that block is cut.
 """
 import os
+import re
 import stat
 import sys
 import zipfile
@@ -25,6 +30,16 @@ PKG = "BananaFileManager"
 SKIP_DIRS = {"__pycache__", ".git"}
 SKIP_FILES = {"install.sh"}
 DATE = (2026, 12, 13, 0, 0, 0)
+SHOTS = re.compile(r"^## (截图|Screenshots)\s*$", re.M)
+
+
+def clean_readme(text):
+    """Drop the screenshot block: those images are not in the package."""
+    m = SHOTS.search(text)
+    if not m:
+        return text
+    nxt = re.compile(r"^## ", re.M).search(text, m.end())
+    return text[:m.start()] + (text[nxt.start():] if nxt else "")
 
 
 def collect(src_dir):
@@ -62,6 +77,10 @@ def main():
             info = zipfile.ZipInfo(name, date_time=DATE)
             info.external_attr = (stat.S_IFREG | mode) << 16
             info.compress_type = zipfile.ZIP_DEFLATED
+            if name.endswith("README.md"):
+                with open(path, encoding="utf-8") as f:
+                    z.writestr(info, clean_readme(f.read()))
+                continue
             with open(path, "rb") as f:
                 z.writestr(info, f.read())
         info = zipfile.ZipInfo(PKG + "/VERSION", date_time=DATE)

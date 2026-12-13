@@ -14,6 +14,21 @@ has `python3`.
 
 ---
 
+## Screenshots
+
+| File list — three rows ticked for one action | Dark theme |
+|---|---|
+| ![File list with three rows ticked, the batch bar above the table](../docs/screenshots/en-desktop.png) | ![The same list in the dark theme](../docs/screenshots/en-dark.png) |
+
+| A subfolder, with the breadcrumb | Phone layout |
+|---|---|
+| ![NEOGEO roms folder, breadcrumb Root / roms / neogeo](../docs/screenshots/en-folders.png) | ![Card layout on a narrow window, batch bar at the bottom](../docs/screenshots/en-mobile.png) |
+
+Captured from this build on an Anbernic RG DS Plus: the rows are what a card really
+holds, and both the sort order and the theme are remembered per browser.
+
+---
+
 ## Features
 
 | | |

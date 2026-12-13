@@ -13,6 +13,20 @@ name search · folder download as ZIP · dark theme · touch layout.
 给掌机用的浏览器文件服务器：同一个 Wi-Fi 下的电脑或手机的浏览器里就能浏览、上传、
 下载掌机文件，不用数据线、不用 SMB 映射。纯 Python 3 标准库，一个文件，零依赖。
 
+## 截图 / Screenshots
+
+| English | 中文 |
+|---|---|
+| ![English edition: file list, three rows ticked for one action](docs/screenshots/en-desktop.png) | ![中文版：文件列表，勾选三行做批量操作](docs/screenshots/zh-desktop.png) |
+
+暗色主题、子目录、手机竖屏的样子在各自版本的说明里：
+[中文说明](BananaFileManager-zh/README.md#截图) · [English README](BananaFileManager-en/README.md#screenshots)。
+截图是在 RG DS Plus 上跑的真实界面，列表里是卡里真实的文件。
+
+Dark theme, a subfolder and the phone layout are in each edition's README:
+[中文说明](BananaFileManager-zh/README.md#截图) · [English README](BananaFileManager-en/README.md#screenshots).
+Captured from the real UI on an RG DS Plus; the rows are what a card really holds.
+
 ## 语言版本 / Editions
 
 | 目录 | 说明 | Docs |
@@ -46,6 +60,28 @@ Or manually:
 sh start.sh      # 后台守护启动 / start the daemon
 sh stop.sh       # 停止 / stop
 ```
+
+不想跑安装脚本的话，`tools/make-local-package.py` 打的是「直接放根目录」的整目录包：
+
+```sh
+python3 tools/make-local-package.py 2.1.1        # 中文版
+python3 tools/make-local-package.py 2.1.1 en     # English edition
+```
+
+解压出来是一个 `BananaFileManager/` 文件夹（含 `libs/`、`fonts/`、证书、Ports 入口），
+整个丢到 `/data` 下就是 `/data/BananaFileManager`，`sh start.sh` 就能用，不用装。
+和 Store 的包的区别只有一个：Store 那个只有服务器和图标，界面是系统自带的。
+
+That script builds the drop-in folder instead:
+
+```sh
+python3 tools/make-local-package.py 2.1.1 en
+```
+
+Unzip it, put the `BananaFileManager/` folder at the root of `/data`, run `sh start.sh`.
+Unlike the Store package — server plus icon only, with the system's own menu — this one
+is the complete folder (`libs/`, `fonts/`, certificate, Ports entry), so nothing has
+to be installed.
 
 ## 使用 / Use
 

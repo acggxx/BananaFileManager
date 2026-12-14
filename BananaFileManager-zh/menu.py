@@ -163,46 +163,101 @@ def main():
     done = False
 
     def draw():
-        renderer.clear((18, 24, 34))
-        y = [14]
+        sdl2.SDL_RenderSetLogicalSize(renderer.renderer, 640, 480)
+        r = renderer.renderer
 
-        def line(font, text, color=(235, 240, 245), gap=4):
-            s = ttf.TTF_RenderUTF8_Blended(font, text.encode("utf-8"),
-                                           sdl2.SDL_Color(color[0], color[1], color[2], 255))
-            if not s:
-                return
-            tex = sdl2.SDL_CreateTextureFromSurface(renderer.renderer, s)
+        def rect(x, y, w, h, col):
+            sdl2.SDL_SetRenderDrawColor(r, col[0], col[1], col[2], 255)
+            sdl2.SDL_RenderFillRect(r, sdl2.SDL_Rect(x, y, w, h))
+
+        def box(x, y, w, h, fill, border, bw=2):
+            rect(x, y, w, h, border)
+            rect(x + bw, y + bw, w - 2 * bw, h - 2 * bw, fill)
+
+        def text(font, s_txt, x, y, col, center=False, right=False):
+            surf = ttf.TTF_RenderUTF8_Blended(font, s_txt.encode("utf-8"),
+                                              sdl2.SDL_Color(col[0], col[1], col[2], 255))
+            if not surf:
+                return 0
+            tex = sdl2.SDL_CreateTextureFromSurface(r, surf)
+            w, h = surf.contents.w, surf.contents.h
             if tex:
-                dst = sdl2.SDL_Rect(24, y[0], s.contents.w, s.contents.h)
-                sdl2.SDL_RenderCopy(renderer.renderer, tex, None, dst)
+                dx = x - w // 2 if center else (x - w if right else x)
+                sdl2.SDL_RenderCopy(r, tex, None, sdl2.SDL_Rect(dx, y, w, h))
                 sdl2.SDL_DestroyTexture(tex)
-            sdl2.SDL_FreeSurface(s)
-            y[0] += s.contents.h + gap
+            sdl2.SDL_FreeSurface(surf)
+            return h
 
-        line(fbig, "BananaFileManager", (120, 190, 255))
-        y[0] += 4
+        # BananaOS pixel-card palette (consistent with Syncthing / LinkSave / NetBoost)
+        BG = (30, 34, 51)
+        GRID = (37, 42, 64)
+        CARD = (36, 40, 59)
+        PANEL = (26, 30, 46)
+        EDGE = (59, 66, 97)
+        BORDER = (86, 95, 137)
+        GOLD = (245, 197, 66)
+        GREEN = (115, 218, 202)
+        GREEN2 = (158, 206, 106)
+        BLUE = (122, 162, 247)
+        BODY = (192, 202, 245)
+        GRAY = (154, 165, 206)
+        DIM = (120, 124, 153)
+        INK = (26, 27, 38)
+
+        # Background + 16px pixel grid
+        rect(0, 0, 640, 480, BG)
+        for gy in range(0, 480, 16):
+            rect(0, gy, 640, 1, GRID)
+        for gx in range(0, 640, 16):
+            rect(gx, 0, 1, 480, GRID)
+
+        # Main outer card
+        box(24, 20, 592, 440, CARD, BORDER, 2)
+
+        # Header panel
+        box(44, 40, 552, 58, PANEL, EDGE, 2)
+        text(fbig, "BananaFileManager", 64, 48, GOLD)
+        text(fsmall, T("无线文件传输", "Wi-Fi File Server"), 576, 60, GRAY, right=True)
+
+        # Status panel + badge
         on = running()
-        line(fmed, T("状态: ", "Status: ") + (T("运行中", "running") if on else T("未运行", "stopped")),
-             (110, 230, 130) if on else (240, 170, 90))
-        y[0] += 6
-        line(fmed, T("电脑浏览器打开:", "Open in a browser:"), (200, 210, 225))
-        addrs = ips()
-        if addrs:
-            for ip in addrs:
-                line(fsmall, "  http://%s:8080/" % ip, (200, 255, 200), 2)
-                line(fsmall, "  https://%s:8443/" % ip, (250, 245, 200))
+        box(44, 110, 552, 56, PANEL, (65, 166, 181) if on else EDGE, 2)
+        if on:
+            box(60, 123, 132, 30, (31, 77, 58), (79, 214, 190), 2)
+            text(fsmall, T("● 运行中", "● Running"), 126, 128, GREEN, center=True)
         else:
-            line(fsmall, T("  (未检测到网络)", "  (no network)"), (180, 190, 200))
-        y[0] += 4
-        line(fsmall, T("无需账号密码，打开即用", "No password needed"), (200, 210, 225), 2)
-        line(fsmall, T("http 那个更快；https 首次要点高级->继续访问",
-                       "http is faster; https needs Advanced > Proceed"), (170, 185, 200))
-        y[0] += 10
-        line(fmed, "A: " + (T("停止", "stop") if on else T("启动", "start"))
-             + T("服务    B: 退出", " service    B: exit"), (255, 205, 110))
+            box(60, 123, 132, 30, (51, 56, 77), BORDER, 2)
+            text(fsmall, T("○ 未运行", "○ Stopped"), 126, 128, (169, 177, 214), center=True)
+        text(fsmall, T("端口 8080 (HTTP) / 8443 (HTTPS)", "Ports 8080 (HTTP) / 8443 (HTTPS)"), 208, 129, BODY)
+
+        # Address & tips panel
+        box(44, 178, 552, 188, PANEL, EDGE, 1)
+        text(fsmall, T("电脑或手机浏览器打开：", "Open in browser:"), 64, 192, GRAY)
+        addrs = ips()
+        ay = 222
+        if addrs:
+            for ip in addrs[:2]:
+                text(fmed, "http://%s:8080/" % ip, 76, ay, GREEN2)
+                ay += 28
+                text(fsmall, "https://%s:8443/" % ip, 76, ay, (250, 245, 200))
+                ay += 26
+        else:
+            text(fmed, T("未检测到局域网连接", "No network detected"), 76, ay, (247, 118, 142))
+        text(fsmall, T("无需账号密码 · HTTP 更快，HTTPS 首次点高级继续",
+                       "No password · HTTP is faster; HTTPS needs Advanced > Proceed"), 64, 336, DIM)
+
+        # Toast message if active
         if msg and time.time() < msg_until:
-            y[0] += 6
-            line(fsmall, msg, (255, 180, 180))
+            box(44, 344, 552, 28, (47, 53, 73), BLUE, 1)
+            text(fsmall, msg, 320, 348, (255, 205, 110), center=True)
+
+        # Bottom action buttons
+        box(44, 386, 264, 52, GOLD, GOLD, 2)
+        text(fmed, "[A] " + (T("停止服务", "Stop Server") if on else T("启动服务", "Start Server")),
+             176, 399, INK, center=True)
+        box(332, 386, 264, 52, (47, 53, 73), BLUE, 2)
+        text(fmed, T("[B] 返回主菜单", "[B] Exit"), 464, 399, (224, 230, 255), center=True)
+
         renderer.present()
 
     def toggle():

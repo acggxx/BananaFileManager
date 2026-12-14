@@ -1,5 +1,15 @@
 #!/usr/bin/env python3
-"""A file server in the browser for BananaOS (stdlib only, no dependencies).
+"""A file server in the browser (stdlib only, no dependencies): BananaOS handhelds
+and plain Linux both run it.
+
+On plain Linux `python3 BananaFileManager.py` serves your home folder as-is; point
+it somewhere else with
+    BFM_ROOTS="home=/srv,usb=/mnt/disk" python3 BananaFileManager.py
+    BFM_PORT=8080 BFM_HTTPS_PORT=0 BFM_USER=me BFM_PASSWORD=secret ...
+(BFM_HTTPS_PORT=0 turns the HTTPS port off; with no BFM_USER/PASSWORD the page just
+opens.)
+
+On a handheld:
 
 Start it from the Store's tile (or `sh launch.sh` in this folder), then open
 http://<handheld-ip>:8080/ on a phone or a computer on the same Wi-Fi. Uploads go
@@ -37,8 +47,10 @@ import urllib.parse
 from http import HTTPStatus
 
 # ---------- config ----------
-PORT = 8443
-HTTP_PORT = 8080  #  plain HTTP port: 30-40% faster than HTTPS on a LAN (no TLS overhead)
+# both ports can be moved with the environment: BFM_PORT (plain),
+# BFM_HTTPS_PORT (TLS; 0 = do not open it at all)
+PORT = int(os.environ.get("BFM_HTTPS_PORT") or 8443)
+HTTP_PORT = int(os.environ.get("BFM_PORT") or 8080)  #  plain HTTP: 30-40% faster on a LAN (no TLS)
 # Where the certificate, the log and the pid file live. The Store's package sets
 # BFM_DIR to its data/ folder, which an update leaves alone; a plain checkout keeps
 # them beside this file, the way an installed copy always has.
@@ -47,13 +59,37 @@ STATE_DIR = os.environ.get("BFM_DIR") or SELF_DIR
 CERT_DIR = os.path.join(STATE_DIR, "cert")
 CERT = os.path.join(CERT_DIR, "cert.pem")
 KEY = os.path.join(CERT_DIR, "key.pem")
-ROOTS = [
-    ("card1", "Card 1 /data", "/data"),
-    ("card2", "Card 2 /run/sd2", "/run/sd2"),
-]
-#  login (leave empty to skip auth: just open the page)
-USER = ""
-PASSWORD = ""
+# Roots: the handheld's two cards by default. On plain Linux override with
+#   BFM_ROOTS="home=/home/me,usb=/mnt/disk"
+# A bare path uses its last segment as the name. When neither card exists (not a
+# handheld) it falls back to the home folder, so `python3 BananaFileManager.py`
+# works anywhere without arguments.
+def env_roots():
+    spec = os.environ.get("BFM_ROOTS", "").strip()
+    if spec:
+        out = []
+        for i, item in enumerate(spec.split(",")):
+            item = item.strip()
+            if not item:
+                continue
+            label, sep, path = item.partition("=")
+            if not sep:                       # path only: name from its tail
+                label, path = "", label
+            label = label.strip() or os.path.basename(path.rstrip("/")) or path
+            out.append(("r%d" % (i + 1), label, path.strip()))
+        return out
+    cards = [("card1", "Card 1 /data", "/data"), ("card2", "Card 2 /run/sd2", "/run/sd2")]
+    if any(os.path.isdir(p) for _, _, p in cards):
+        return cards
+    home = os.path.expanduser("~")
+    return [("home", os.path.basename(home) or "home", home)]
+
+
+ROOTS = env_roots()
+#  login (leave empty to skip auth: just open the page). On a Linux box on the LAN
+#  setting one is a good idea: BFM_USER=me BFM_PASSWORD=secret
+USER = os.environ.get("BFM_USER", "")
+PASSWORD = os.environ.get("BFM_PASSWORD", "")
 MAX_UPLOAD = 4 * 1024 * 1024 * 1024  # 4 GB
 CHUNK_MAX = 16 * 1024 * 1024        # max bytes per chunk (the front end sends 4 MB)
 CHUNK_READ = 256 * 1024             # read block size when writing a chunk to disk
@@ -64,7 +100,7 @@ SESSIONS = {}  # token -> (user, last_seen)
 def root_path(key):
     for k, _, p in ROOTS:
         if k == key and os.path.isdir(p):
-            return p
+            return os.path.realpath(p)
     return None
 
 
@@ -569,6 +605,17 @@ def local_addresses():
                 out.append(m.group(1))
     except Exception:
         pass
+    if not out:
+        # minimal distros (Alpine and friends) have no `ip`: ask the default route
+        try:
+            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            s.connect(("8.8.8.8", 80))
+            ip = s.getsockname()[0]
+            s.close()
+            if ip and not ip.startswith("127."):
+                out.append(ip)
+        except Exception:
+            pass
     return sorted(set(out))
 
 
@@ -622,13 +669,19 @@ def render_index(root_key, rel, entries, msg="", app=False):
 
     msg_html = ('<div class="msg">%s</div>' % html.escape(msg)) if msg else ""
     addrs = local_addresses()
-    addr_html = "".join(
+    http_html = "".join(
         '<span class="addr" title="Click to copy · plain HTTP is faster" onclick="cp(this)">http://%s:%d/</span>'
+        % (a, HTTP_PORT) for a in addrs)
+    https_html = "".join(
         '<span class="addr" title="Click to copy · encrypted" onclick="cp(this)">https://%s:%d/</span>'
-        % (a, HTTP_PORT, a, PORT) for a in addrs) or "<span class='hint'>(no network detected)</span>"
+        % (a, PORT) for a in addrs) if PORT else ""
+    addr_html = (http_html + https_html) or "<span class='hint'>(no network detected)</span>"
     share_html = ('<div class="share"><b>📡 Share address</b> (click to copy; send it to anyone to let them in)<br>%s'
-                  '<div class="hint">The <b>http://</b> one is faster (no TLS overhead); '
-                  'the first <b>https://</b> visit shows a certificate warning → Advanced → Proceed.</div></div>' % addr_html)
+                  '<div class="hint">%s</div></div>' % (addr_html, (
+                      'The <b>http://</b> one is faster (no TLS overhead); '
+                      'the first <b>https://</b> visit shows a certificate warning → Advanced → Proceed.'
+                      if PORT else
+                      'Plain HTTP only (BFM_HTTPS_PORT=0); on a LAN the one address is all you need.')))
     tpl = """<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>BananaFileManager</title><script>try{if(localStorage.getItem('bfm_theme')==='1')
@@ -1144,7 +1197,7 @@ function renderAwake(){
  b.title=!AW.on
   ?'Keep this device (PC / phone) from idling into sleep or a lock screen; turns itself off after 10 minutes without uploads or file activity'
   :(AW.lock?'This device is being kept awake; released after 10 minutes without uploads or file activity'
-           :'The switch is on, but the browser blocks the wake lock on this address (plain http is not a secure context). Open https://192.168.x.x:8443/ for it to really work. Uploads are unaffected, and a dark screen never loses data already sent');
+           :'The switch is on, but the browser blocks the wake lock on this address (plain http is not a secure context). Open the page over the https address (8443) and it really works. Uploads are unaffected, and a dark screen never loses data already sent');
 }
 function touchAct(){AW.last=Date.now()}
 function awakeHold(){
@@ -2360,7 +2413,8 @@ def serve_forever_once():
     plain = http.server.ThreadingHTTPServer(("0.0.0.0", HTTP_PORT), Handler)
     plain.daemon_threads = True
     https = None
-    if make_certificate():
+    # BFM_HTTPS_PORT=0 opens no TLS port, just the plain one
+    if PORT and make_certificate():
         try:
             ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
             ctx.load_cert_chain(CERT, KEY)
@@ -2370,7 +2424,7 @@ def serve_forever_once():
         except Exception:
             traceback.print_exc()
             https = None
-    else:
+    elif PORT:
         print("[warn] no certificate: only http://<ip>:%d/ is listening" % HTTP_PORT, flush=True)
     if https:
         # the handheld CPU is weak and TLS eats ~30% of the bandwidth, so both stay open
@@ -2425,7 +2479,7 @@ def main():
     if "--daemon" in sys.argv:
         daemonize()
     os.makedirs(STATE_DIR, exist_ok=True)
-    tls = make_certificate()
+    tls = bool(PORT) and make_certificate()
     ips = local_addresses() or ["<handheld-ip>"]
     print("BananaFileManager is up:")
     for ip in ips:
@@ -2434,7 +2488,8 @@ def main():
             if tls:
                 print("  https://%s:%d/" % (ip, PORT))
     if not tls:
-        print("  no openssl here: the https port stays off, use the http one")
+        print("  no https: %s, use the http one"
+              % ("BFM_HTTPS_PORT=0" if not PORT else "no openssl here"))
     if USER:
         print("Login: %s / %s" % (USER, PASSWORD))
     else:

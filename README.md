@@ -40,6 +40,16 @@ Captured from the real UI on an RG DS Plus; the rows are what a card really hold
 Both editions have exactly the same features and install to the same path
 (`/data/BananaFileManager`), so pick one — installing the other replaces it.
 
+### 普通 Linux / Plain Linux
+
+同一份程序在桌面、服务器、树莓派上也能跑：`python3 BananaFileManager-zh/BananaFileManager.py`
+默认服务家目录，`BFM_ROOTS` 指定任意文件夹，`sh linux/install.sh` 装成 systemd 服务。
+说明：[linux/README.md](linux/README.md)。
+
+The same file runs on a desktop, a server or a Pi: `python3 BananaFileManager-en/BananaFileManager.py`
+serves your home folder by default, `BFM_ROOTS` points it anywhere, and
+`sh linux/install.sh` installs it as a systemd service. See [linux/README.md](linux/README.md).
+
 ## 安装 / Install
 
 ```sh

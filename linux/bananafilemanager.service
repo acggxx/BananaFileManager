@@ -1,0 +1,17 @@
+[Unit]
+Description=BananaFileManager - file server in the browser
+Documentation=https://github.com/acggxx/BananaFileManager
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=@APP@
+ExecStart=/usr/bin/env python3 @APP@/BananaFileManager.py --no-supervise
+# 配置（BFM_ROOTS / BFM_PORT / BFM_USER / ...）从这里读；文件不在也不影响启动
+EnvironmentFile=-%h/.config/bananafilemanager.env
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=default.target

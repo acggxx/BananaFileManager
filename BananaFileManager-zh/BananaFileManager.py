@@ -1,8 +1,13 @@
 #!/usr/bin/env python3
-"""BananaOS DSP 掌机的浏览器文件服务器（零依赖，只用 Python 标准库）。
+"""浏览器文件服务器（零依赖，只用 Python 标准库）：BananaOS 掌机、普通 Linux 都能跑。
 
-Store 里的图标启动它（或在本目录 sh launch.sh），同一 Wi-Fi 下手机或电脑打开
+掌机上由 Store 的图标启动（或在本目录 sh launch.sh），同一 Wi-Fi 下手机或电脑打开
 http://<掌机IP>:8080/ 即可；上传按 4 MB 分片，关掉页面再从原位置续传。
+
+通用 Linux 上直接 `python3 BananaFileManager.py` 就服务家目录，要指别的文件夹用
+    BFM_ROOTS="名字=/srv,移动盘=/mnt/disk" python3 BananaFileManager.py
+    BFM_PORT=8080 BFM_HTTPS_PORT=0 BFM_USER=me BFM_PASSWORD=secret ...
+（BFM_HTTPS_PORT=0 只开明文端口；BFM_USER/PASSWORD 不设则打开即用。）
 
 https://<掌机IP>:8443/ 在能生成证书时同时开着：首次启动用 openssl 写一份自签
 证书到 data/cert，包里因此不带私钥；没有 openssl 时只有明文端口，别的都不变。
@@ -35,8 +40,9 @@ import urllib.parse
 from http import HTTPStatus
 
 # ---------- 配置 ----------
-PORT = 8443
-HTTP_PORT = 8080  # 明文端口：局域网内比 HTTPS 快 30%~40%（省掉 TLS 加解密）
+# 端口都能用环境变量换：BFM_PORT（明文）、BFM_HTTPS_PORT（加密，0 = 不开 https）
+PORT = int(os.environ.get("BFM_HTTPS_PORT") or 8443)
+HTTP_PORT = int(os.environ.get("BFM_PORT") or 8080)  # 明文端口：局域网内比 HTTPS 快 30%~40%（省掉 TLS 加解密）
 # 证书、日志、pid 文件的位置。Store 的包把 BFM_DIR 指向 data/ 子目录（升级不动它），
 # 直接解包运行的副本则和以前一样放在脚本旁边。
 SELF_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -44,13 +50,36 @@ STATE_DIR = os.environ.get("BFM_DIR") or SELF_DIR
 CERT_DIR = os.path.join(STATE_DIR, "cert")
 CERT = os.path.join(CERT_DIR, "cert.pem")
 KEY = os.path.join(CERT_DIR, "key.pem")
-ROOTS = [
-    ("card1", "卡1 /data", "/data"),
-    ("card2", "卡2 /run/sd2", "/run/sd2"),
-]
-# 登录账号（留空则无认证，打开即用）
-USER = ""
-PASSWORD = ""
+# 根目录：默认是掌机的两张卡。普通 Linux 上用 BFM_ROOTS 覆盖，例如
+#   BFM_ROOTS="家目录=/home/me,移动盘=/mnt/disk"
+# 只写路径时用路径末段当名字；两张卡都不在（不是掌机）就回退到家目录，
+# 所以 `python3 BananaFileManager.py` 在任何 Linux 上直接就能用。
+def env_roots():
+    spec = os.environ.get("BFM_ROOTS", "").strip()
+    if spec:
+        out = []
+        for i, item in enumerate(spec.split(",")):
+            item = item.strip()
+            if not item:
+                continue
+            label, sep, path = item.partition("=")
+            if not sep:                       # 只给了路径：名字用末段
+                label, path = "", label
+            label = label.strip() or os.path.basename(path.rstrip("/")) or path
+            out.append(("r%d" % (i + 1), label, path.strip()))
+        return out
+    cards = [("card1", "卡1 /data", "/data"), ("card2", "卡2 /run/sd2", "/run/sd2")]
+    if any(os.path.isdir(p) for _, _, p in cards):
+        return cards
+    home = os.path.expanduser("~")
+    return [("home", os.path.basename(home) or "家目录", home)]
+
+
+ROOTS = env_roots()
+# 登录账号（留空则无认证，打开即用）。Linux 上开着防火墙给局域网用时建议设一个：
+#   BFM_USER=me BFM_PASSWORD=secret python3 BananaFileManager.py
+USER = os.environ.get("BFM_USER", "")
+PASSWORD = os.environ.get("BFM_PASSWORD", "")
 MAX_UPLOAD = 4 * 1024 * 1024 * 1024  # 4 GB
 CHUNK_MAX = 16 * 1024 * 1024        # 单个分片上限（前端用 4MB）
 CHUNK_READ = 256 * 1024             # 分片写盘时的读块大小
@@ -61,7 +90,7 @@ SESSIONS = {}  # token -> (user, last_seen)
 def root_path(key):
     for k, _, p in ROOTS:
         if k == key and os.path.isdir(p):
-            return p
+            return os.path.realpath(p)
     return None
 
 
@@ -566,6 +595,17 @@ def local_addresses():
                 out.append(m.group(1))
     except Exception:
         pass
+    if not out:
+        # 精简发行版（Alpine 之类）没有 ip 命令：问一下默认路由走哪个本机地址
+        try:
+            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            s.connect(("8.8.8.8", 80))
+            ip = s.getsockname()[0]
+            s.close()
+            if ip and not ip.startswith("127."):
+                out.append(ip)
+        except Exception:
+            pass
     return sorted(set(out))
 
 
@@ -619,13 +659,19 @@ def render_index(root_key, rel, entries, msg="", app=False):
 
     msg_html = ('<div class="msg">%s</div>' % html.escape(msg)) if msg else ""
     addrs = local_addresses()
-    addr_html = "".join(
+    http_html = "".join(
         '<span class="addr" title="点击复制 · 明文更快" onclick="cp(this)">http://%s:%d/</span>'
+        % (a, HTTP_PORT) for a in addrs)
+    https_html = "".join(
         '<span class="addr" title="点击复制 · 加密" onclick="cp(this)">https://%s:%d/</span>'
-        % (a, HTTP_PORT, a, PORT) for a in addrs) or "<span class='hint'>(未检测到网络)</span>"
+        % (a, PORT) for a in addrs) if PORT else ""
+    addr_html = (http_html + https_html) or "<span class='hint'>(未检测到网络)</span>"
     share_html = ('<div class="share"><b>📡 分享地址</b>（点地址即复制，发给别人即可访问）<br>%s'
-                  '<div class="hint"><b>http://</b> 那个更快（省掉证书加密开销）；'
-                  '<b>https://</b> 首次访问要过证书提示 → 高级 → 继续访问。</div></div>' % addr_html)
+                  '<div class="hint">%s</div></div>' % (addr_html, (
+                      '<b>http://</b> 那个更快（省掉证书加密开销）；'
+                      '<b>https://</b> 首次访问要过证书提示 → 高级 → 继续访问。'
+                      if PORT else
+                      '只开了明文端口（BFM_HTTPS_PORT=0），局域网内直接用这一个就行。')))
     tpl = """<!doctype html><html lang="zh"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>BananaFileManager</title><script>try{if(localStorage.getItem('bfm_theme')==='1')
@@ -1141,7 +1187,7 @@ function renderAwake(){
  b.title=!AW.on
   ?'不让这台设备（电脑 / 手机）空闲休眠、锁屏；10 分钟没有上传或文件操作会自动关掉'
   :(AW.lock?'正在阻止这台设备休眠；10 分钟没有上传或文件操作会自动关掉'
-           :'开关是开的，但这个地址浏览器不允许阻止休眠（http 明文页面限制）：换成 https://192.168.x.x:8443/ 打开才能真正生效。上传本身不受影响，关屏也不会让已传的数据丢');
+           :'开关是开的，但这个地址浏览器不允许阻止休眠（http 明文页面限制）：换成 https 地址（8443 那个）打开才能真正生效。上传本身不受影响，关屏也不会让已传的数据丢');
 }
 function touchAct(){AW.last=Date.now()}
 function awakeHold(){
@@ -2357,7 +2403,8 @@ def serve_forever_once():
     plain = http.server.ThreadingHTTPServer(("0.0.0.0", HTTP_PORT), Handler)
     plain.daemon_threads = True
     https = None
-    if make_certificate():
+    # BFM_HTTPS_PORT=0 时不开加密端口，只留明文那一个
+    if PORT and make_certificate():
         try:
             ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
             ctx.load_cert_chain(CERT, KEY)
@@ -2367,7 +2414,7 @@ def serve_forever_once():
         except Exception:
             traceback.print_exc()
             https = None
-    else:
+    elif PORT:
         print("[warn] 没有证书：只监听 http://<IP>:%d/" % HTTP_PORT, flush=True)
     if https:
         # 掌机 CPU 弱，TLS 加解密会白吃掉三成带宽，所以两个端口都留着
@@ -2422,7 +2469,7 @@ def main():
     if "--daemon" in sys.argv:
         daemonize()
     os.makedirs(STATE_DIR, exist_ok=True)
-    tls = make_certificate()
+    tls = bool(PORT) and make_certificate()
     ips = local_addresses() or ["<掌机IP>"]
     print("BananaFileManager 已启动:")
     for ip in ips:
@@ -2431,7 +2478,8 @@ def main():
             if tls:
                 print("  https://%s:%d/" % (ip, PORT))
     if not tls:
-        print("  没有 openssl：只开明文端口，用 http 那个")
+        print("  没有开 https：%s，只开明文端口，用 http 那个"
+              % ("BFM_HTTPS_PORT=0" if not PORT else "没有 openssl"))
     if USER:
         print("账号: %s / %s" % (USER, PASSWORD))
     else:

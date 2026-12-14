@@ -72,12 +72,203 @@ LATIN = _first_existing([
 ] + sorted(glob.glob("/usr/share/banana/**/fonts/*.ttf", recursive=True))
   + sorted(glob.glob("/usr/share/banana/**/fonts/*.otf", recursive=True)))
 
-EN = not CJK  # 没中文字体就说英文，别让屏幕上一堆方框
+_sys_lang = ""
+try:
+    for _l in open("/data/banana/settings.conf", encoding="utf-8"):
+        if _l.strip().startswith("language") and "=" in _l:
+            _sys_lang = _l.split("=", 1)[1].strip().lower()
+except OSError:
+    pass
+EN = (not CJK) or (_sys_lang and not _sys_lang.startswith("zh"))  # 没中文字体就说英文，别让屏幕上一堆方框
 
 
 def T(zh, en):
     return en if EN else zh
 
+
+
+# ---- Pure-Python QR Code (Version 2, 25x25, ECC-L, byte mode, up to 32 bytes) ----
+def _qr_matrix(text):
+    data = text.encode("utf-8")[:32]
+    # Build bit stream: mode 0100 (4b) + len (8b) + data + terminator + pad to 34 bytes
+    bits = [0, 1, 0, 0]
+    n = len(data)
+    for i in range(7, -1, -1):
+        bits.append((n >> i) & 1)
+    for b in data:
+        for i in range(7, -1, -1):
+            bits.append((b >> i) & 1)
+    bits.extend([0] * min(4, 34 * 8 - len(bits)))
+    while len(bits) % 8:
+        bits.append(0)
+    cw = []
+    for i in range(0, len(bits), 8):
+        v = 0
+        for j in range(8):
+            v = (v << 1) | bits[i + j]
+        cw.append(v)
+    pad = [0xEC, 0x11]
+    pi = 0
+    while len(cw) < 34:
+        cw.append(pad[pi & 1])
+        pi += 1
+
+    # Reed-Solomon ECC (10 error correction codewords for V2-L)
+    def gf_mul(a, b):
+        res = 0
+        for _ in range(8):
+            if b & 1:
+                res ^= a
+            hi = a & 0x80
+            a = (a << 1) & 0xFF
+            if hi:
+                a ^= 0x1D
+            b >>= 1
+        return res
+
+    gen = [1]
+    p = 1
+    for _ in range(10):
+        ng = [0] * (len(gen) + 1)
+        for i, c in enumerate(gen):
+            ng[i] ^= c
+            ng[i + 1] ^= gf_mul(c, p)
+        gen = ng
+        p = gf_mul(p, 2)
+    ecc = list(cw) + [0] * 10
+    for i in range(34):
+        coef = ecc[i]
+        if coef:
+            for j in range(1, 11):
+                ecc[i + j] ^= gf_mul(gen[j], coef)
+    all_cw = cw + ecc[34:]
+
+    sz = 25
+    m = [[-1] * sz for _ in range(sz)]
+    fn = [[False] * sz for _ in range(sz)]
+
+    def put_finder(r0, c0):
+        for dr in range(-1, 8):
+            for dc in range(-1, 8):
+                r, c = r0 + dr, c0 + dc
+                if 0 <= r < sz and 0 <= c < sz:
+                    in7 = 0 <= dr <= 6 and 0 <= dc <= 6
+                    on = in7 and (dr in (0, 6) or dc in (0, 6) or (2 <= dr <= 4 and 2 <= dc <= 4))
+                    m[r][c] = 1 if on else 0
+                    fn[r][c] = True
+
+    put_finder(0, 0)
+    put_finder(0, sz - 7)
+    put_finder(sz - 7, 0)
+
+    # Alignment pattern at (18, 18) for Version 2
+    for dr in range(-2, 3):
+        for dc in range(-2, 3):
+            r, c = 18 + dr, 18 + dc
+            m[r][c] = 1 if (abs(dr) == 2 or abs(dc) == 2 or (dr == 0 and dc == 0)) else 0
+            fn[r][c] = True
+
+    # Timing patterns & dark module
+    for i in range(8, sz - 8):
+        m[6][i] = m[i][6] = 1 if (i % 2 == 0) else 0
+        fn[6][i] = fn[i][6] = True
+    m[sz - 8][8] = 1
+    fn[sz - 8][8] = True
+
+    # Reserve format info cells
+    for i in range(9):
+        if i != 6:
+            fn[8][i] = fn[i][8] = True
+    for i in range(8):
+        fn[8][sz - 1 - i] = fn[sz - 1 - i][8] = True
+
+    # Place data bits with mask 0 ((r + c) % 2 == 0)
+    stream = []
+    for b in all_cw:
+        for i in range(7, -1, -1):
+            stream.append((b >> i) & 1)
+    bi = 0
+    col = sz - 1
+    up = True
+    while col > 0:
+        if col == 6:
+            col -= 1
+        rows = range(sz - 1, -1, -1) if up else range(sz)
+        for row in rows:
+            for dc in (0, -1):
+                c = col + dc
+                if not fn[row][c]:
+                    bit = stream[bi] if bi < len(stream) else 0
+                    bi += 1
+                    if (row + c) % 2 == 0:
+                        bit ^= 1
+                    m[row][c] = bit
+        col -= 2
+        up = not up
+
+    # Format info for ECC-L (01) + Mask 0 (000) -> 0x77C4 (MSB first)
+    fmt = 0x77C4
+    coords1 = [(8, 0), (8, 1), (8, 2), (8, 3), (8, 4), (8, 5), (8, 7), (8, 8),
+               (7, 8), (5, 8), (4, 8), (3, 8), (2, 8), (1, 8), (0, 8)]
+    coords2 = [(sz - 1, 8), (sz - 2, 8), (sz - 3, 8), (sz - 4, 8), (sz - 5, 8),
+               (sz - 6, 8), (sz - 7, 8), (8, sz - 8), (8, sz - 7), (8, sz - 6),
+               (8, sz - 5), (8, sz - 4), (8, sz - 3), (8, sz - 2), (8, sz - 1)]
+    for i in range(15):
+        bit = (fmt >> (14 - i)) & 1
+        r1, c1 = coords1[i]
+        r2, c2 = coords2[i]
+        m[r1][c1] = bit
+        m[r2][c2] = bit
+    return m
+
+
+NOSLEEP_FILE = "/run/banana/transfer.pid"
+
+
+def _server_pid():
+    try:
+        out = subprocess.run(["pgrep", "-f", "BananaFileManager.py"],
+                             capture_output=True, text=True, timeout=2).stdout.strip()
+        if out:
+            return int(out.splitlines()[0])
+    except Exception:
+        pass
+    return os.getpid()
+
+
+def _proc_start(pid):
+    try:
+        s = open("/proc/%d/stat" % pid, encoding="utf-8").read()
+        fields = s[s.rfind(")") + 2:].split()
+        return fields[19]
+    except Exception:
+        return ""
+
+
+def nosleep_on():
+    try:
+        raw = open(NOSLEEP_FILE, encoding="utf-8").read().strip().split()
+        if not raw:
+            return False
+        pid = int(raw[0])
+        return os.path.exists("/proc/%d" % pid)
+    except Exception:
+        return False
+
+
+def toggle_nosleep():
+    try:
+        if nosleep_on():
+            os.unlink(NOSLEEP_FILE)
+            return False
+        pid = _server_pid()
+        st = _proc_start(pid)
+        os.makedirs(os.path.dirname(NOSLEEP_FILE), exist_ok=True)
+        with open(NOSLEEP_FILE, "w", encoding="utf-8") as f:
+            f.write(("%d %s\n" % (pid, st)) if st else ("%d\n" % pid))
+        return True
+    except OSError:
+        return nosleep_on()
 
 def running():
     try:
@@ -119,6 +310,7 @@ def start_server_direct():
 # 注意 A 是 1、B 是 0（和常见的 Xbox 顺序相反）
 BTN_A = 1
 BTN_B = 0
+BTN_Y = 3
 
 
 def main():
@@ -163,46 +355,120 @@ def main():
     done = False
 
     def draw():
-        renderer.clear((18, 24, 34))
-        y = [14]
+        sdl2.SDL_RenderSetLogicalSize(renderer.renderer, 640, 480)
+        r = renderer.renderer
 
-        def line(font, text, color=(235, 240, 245), gap=4):
-            s = ttf.TTF_RenderUTF8_Blended(font, text.encode("utf-8"),
-                                           sdl2.SDL_Color(color[0], color[1], color[2], 255))
-            if not s:
-                return
-            tex = sdl2.SDL_CreateTextureFromSurface(renderer.renderer, s)
+        def rect(x, y, w, h, col):
+            sdl2.SDL_SetRenderDrawColor(r, col[0], col[1], col[2], 255)
+            sdl2.SDL_RenderFillRect(r, sdl2.SDL_Rect(x, y, w, h))
+
+        def box(x, y, w, h, fill, border, bw=2):
+            rect(x, y, w, h, border)
+            rect(x + bw, y + bw, w - 2 * bw, h - 2 * bw, fill)
+
+        def text(font, s_txt, x, y, col, center=False, right=False):
+            surf = ttf.TTF_RenderUTF8_Blended(font, s_txt.encode("utf-8"),
+                                              sdl2.SDL_Color(col[0], col[1], col[2], 255))
+            if not surf:
+                return 0
+            tex = sdl2.SDL_CreateTextureFromSurface(r, surf)
+            w, h = surf.contents.w, surf.contents.h
             if tex:
-                dst = sdl2.SDL_Rect(24, y[0], s.contents.w, s.contents.h)
-                sdl2.SDL_RenderCopy(renderer.renderer, tex, None, dst)
+                dx = x - w // 2 if center else (x - w if right else x)
+                sdl2.SDL_RenderCopy(r, tex, None, sdl2.SDL_Rect(dx, y, w, h))
                 sdl2.SDL_DestroyTexture(tex)
-            sdl2.SDL_FreeSurface(s)
-            y[0] += s.contents.h + gap
+            sdl2.SDL_FreeSurface(surf)
+            return h
 
-        line(fbig, "BananaFileManager", (120, 190, 255))
-        y[0] += 4
+        BG = (30, 34, 51)
+        GRID = (37, 42, 64)
+        CARD = (36, 40, 59)
+        PANEL = (26, 30, 46)
+        EDGE = (59, 66, 97)
+        BORDER = (86, 95, 137)
+        GOLD = (245, 197, 66)
+        GREEN = (115, 218, 202)
+        GREEN2 = (158, 206, 106)
+        BLUE = (122, 162, 247)
+        BODY = (192, 202, 245)
+        GRAY = (154, 165, 206)
+        DIM = (120, 124, 153)
+        INK = (26, 27, 38)
+
+        rect(0, 0, 640, 480, BG)
+        for gy in range(0, 480, 16):
+            rect(0, gy, 640, 1, GRID)
+        for gx in range(0, 640, 16):
+            rect(gx, 0, 1, 480, GRID)
+
+        box(24, 20, 592, 440, CARD, BORDER, 2)
+
+        # Header panel
+        box(44, 40, 552, 58, PANEL, EDGE, 2)
+        text(fbig, "BananaFileManager", 64, 48, GOLD)
+        text(fsmall, T("无线文件传输", "Wi-Fi File Server"), 576, 60, GRAY, right=True)
+
+        # Status panel + badge + sleep-guard badge
         on = running()
-        line(fmed, T("状态: ", "Status: ") + (T("运行中", "running") if on else T("未运行", "stopped")),
-             (110, 230, 130) if on else (240, 170, 90))
-        y[0] += 6
-        line(fmed, T("电脑浏览器打开:", "Open in a browser:"), (200, 210, 225))
-        addrs = ips()
-        if addrs:
-            for ip in addrs:
-                line(fsmall, "  http://%s:8080/" % ip, (200, 255, 200), 2)
-                line(fsmall, "  https://%s:8443/" % ip, (250, 245, 200))
+        ns = nosleep_on()
+        box(44, 110, 552, 56, PANEL, (65, 166, 181) if on else EDGE, 2)
+        if on:
+            box(60, 123, 124, 30, (31, 77, 58), (79, 214, 190), 2)
+            text(fsmall, T("● 运行中", "● Running"), 122, 128, GREEN, center=True)
         else:
-            line(fsmall, T("  (未检测到网络)", "  (no network)"), (180, 190, 200))
-        y[0] += 4
-        line(fsmall, T("无需账号密码，打开即用", "No password needed"), (200, 210, 225), 2)
-        line(fsmall, T("http 那个更快；https 首次要点高级->继续访问",
-                       "http is faster; https needs Advanced > Proceed"), (170, 185, 200))
-        y[0] += 10
-        line(fmed, "A: " + (T("停止", "stop") if on else T("启动", "start"))
-             + T("服务    B: 退出", " service    B: exit"), (255, 205, 110))
+            box(60, 123, 124, 30, (51, 56, 77), BORDER, 2)
+            text(fsmall, T("○ 未运行", "○ Stopped"), 122, 128, (169, 177, 214), center=True)
+        text(fsmall, T("HTTP 8080 / HTTPS 8443", "HTTP 8080 / HTTPS 8443"), 198, 129, BODY)
+        if ns:
+            box(446, 123, 134, 30, (58, 46, 22), GOLD, 2)
+            text(fsmall, T("防休眠: 开", "Awake: ON"), 513, 128, GOLD, center=True)
+        else:
+            box(446, 123, 134, 30, (40, 44, 62), EDGE, 1)
+            text(fsmall, T("防休眠: 关", "Awake: OFF"), 513, 128, DIM, center=True)
+
+        # Address & QR panel
+        box(44, 178, 552, 188, PANEL, EDGE, 1)
+        text(fsmall, T("电脑或手机浏览器打开（右侧可扫码）：", "Open in browser (or scan QR):"), 64, 192, GRAY)
+        addrs = ips()
+        ay = 224
+        if addrs:
+            for ip in addrs[:2]:
+                text(fmed, "http://%s:8080/" % ip, 68, ay, GREEN2)
+                ay += 28
+                text(fsmall, "https://%s:8443/" % ip, 68, ay, (250, 245, 200))
+                ay += 26
+            # Draw QR code for primary HTTP URL on the right
+            qr_url = "http://%s:8080/" % addrs[0]
+            qm = _qr_matrix(qr_url)
+            qsz = len(qm)
+            cell = 5
+            qx = 446
+            qy = 200
+            rect(qx - 6, qy - 6, qsz * cell + 12, qsz * cell + 12, (255, 255, 255))
+            for rr in range(qsz):
+                for cc in range(qsz):
+                    if qm[rr][cc]:
+                        rect(qx + cc * cell, qy + rr * cell, cell, cell, (18, 22, 34))
+            text(fsmall, T("手机扫码直达", "Scan to open"), qx + (qsz * cell) // 2, qy + qsz * cell + 10, DIM, center=True)
+        else:
+            text(fmed, T("未检测到局域网连接", "No network detected"), 68, ay, (247, 118, 142))
+        text(fsmall, T("无需账号密码 · 传大文件建议按 Y 开启防休眠",
+                       "No password · Press Y for Awake on large files"), 64, 338, DIM)
+
         if msg and time.time() < msg_until:
-            y[0] += 6
-            line(fsmall, msg, (255, 180, 180))
+            box(44, 344, 552, 28, (47, 53, 73), BLUE, 1)
+            text(fsmall, msg, 320, 348, (255, 205, 110), center=True)
+
+        # Bottom action buttons: [A] Start/Stop, [Y] Sleep Guard, [B] Exit
+        box(44, 386, 176, 52, GOLD, GOLD, 2)
+        text(fsmall, "[A] " + (T("停止服务", "Stop") if on else T("启动服务", "Start")),
+             132, 401, INK, center=True)
+        box(232, 386, 176, 52, (47, 53, 73), GOLD if ns else GREEN, 2)
+        text(fsmall, "[Y] " + (T("关防休眠", "Awake OFF") if ns else T("开防休眠", "Awake ON")),
+             320, 401, GOLD if ns else GREEN, center=True)
+        box(420, 386, 176, 52, (47, 53, 73), BLUE, 2)
+        text(fsmall, T("[B] 返回主菜单", "[B] Exit"), 508, 401, (224, 230, 255), center=True)
+
         renderer.present()
 
     def toggle():
@@ -220,6 +486,13 @@ def main():
         msg_until = time.time() + 4
         log("toggle: running %s -> %s" % (on, now_on))
 
+    def toggle_awake():
+        nonlocal msg, msg_until
+        st_ns = toggle_nosleep()
+        msg = T("防休眠已开启（合盖不断连）", "Awake ON (lid-safe)") if st_ns else T("防休眠已关闭", "Awake OFF")
+        msg_until = time.time() + 3
+        draw()
+
     try:
         while not done:
             if time.time() - start_ts > 30:
@@ -233,6 +506,8 @@ def main():
                     log("joy button %d" % b)
                     if b == BTN_A:
                         toggle()
+                    elif b == BTN_Y:
+                        toggle_awake()
                     elif b == BTN_B:
                         done = True
                     start_ts = time.time()
@@ -240,6 +515,8 @@ def main():
                     k = event.key.keysym.sym
                     if k in (sdl2.SDLK_RETURN, sdl2.SDLK_SPACE):
                         toggle()
+                    elif k == sdl2.SDLK_y:
+                        toggle_awake()
                     elif k == sdl2.SDLK_ESCAPE:
                         done = True
                     start_ts = time.time()

@@ -222,21 +222,50 @@ def _qr_matrix(text):
     return m
 
 
-NOSLEEP_FILE = "/run/banana/inhibit-sleep"
+NOSLEEP_FILE = "/run/banana/transfer.pid"
+
+
+def _server_pid():
+    try:
+        out = subprocess.run(["pgrep", "-f", "BananaFileManager.py"],
+                             capture_output=True, text=True, timeout=2).stdout.strip()
+        if out:
+            return int(out.splitlines()[0])
+    except Exception:
+        pass
+    return os.getpid()
+
+
+def _proc_start(pid):
+    try:
+        s = open("/proc/%d/stat" % pid, encoding="utf-8").read()
+        fields = s[s.rfind(")") + 2:].split()
+        return fields[19]
+    except Exception:
+        return ""
 
 
 def nosleep_on():
-    return os.path.exists(NOSLEEP_FILE)
+    try:
+        raw = open(NOSLEEP_FILE, encoding="utf-8").read().strip().split()
+        if not raw:
+            return False
+        pid = int(raw[0])
+        return os.path.exists("/proc/%d" % pid)
+    except Exception:
+        return False
 
 
 def toggle_nosleep():
     try:
-        if os.path.exists(NOSLEEP_FILE):
+        if nosleep_on():
             os.unlink(NOSLEEP_FILE)
             return False
+        pid = _server_pid()
+        st = _proc_start(pid)
         os.makedirs(os.path.dirname(NOSLEEP_FILE), exist_ok=True)
-        with open(NOSLEEP_FILE, "w") as f:
-            f.write("BananaFileManager\n")
+        with open(NOSLEEP_FILE, "w", encoding="utf-8") as f:
+            f.write(("%d %s\n" % (pid, st)) if st else ("%d\n" % pid))
         return True
     except OSError:
         return nosleep_on()
@@ -281,6 +310,7 @@ def start_server_direct():
 # 注意 A 是 1、B 是 0（和常见的 Xbox 顺序相反）
 BTN_A = 1
 BTN_B = 0
+BTN_Y = 3
 
 
 def main():
@@ -456,6 +486,13 @@ def main():
         msg_until = time.time() + 4
         log("toggle: running %s -> %s" % (on, now_on))
 
+    def toggle_awake():
+        nonlocal msg, msg_until
+        st_ns = toggle_nosleep()
+        msg = T("防休眠已开启（合盖不断连）", "Awake ON (lid-safe)") if st_ns else T("防休眠已关闭", "Awake OFF")
+        msg_until = time.time() + 3
+        draw()
+
     try:
         while not done:
             if time.time() - start_ts > 30:
@@ -469,6 +506,8 @@ def main():
                     log("joy button %d" % b)
                     if b == BTN_A:
                         toggle()
+                    elif b == BTN_Y:
+                        toggle_awake()
                     elif b == BTN_B:
                         done = True
                     start_ts = time.time()
@@ -476,6 +515,8 @@ def main():
                     k = event.key.keysym.sym
                     if k in (sdl2.SDLK_RETURN, sdl2.SDLK_SPACE):
                         toggle()
+                    elif k == sdl2.SDLK_y:
+                        toggle_awake()
                     elif k == sdl2.SDLK_ESCAPE:
                         done = True
                     start_ts = time.time()

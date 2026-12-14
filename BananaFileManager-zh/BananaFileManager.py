@@ -1032,7 +1032,7 @@ function uploadRom(inp){
  enqueue(fs.map(f=>{
   let ext=(f.name.split(".").pop()||"").toLowerCase();
   return {f:f,sub:ROM_MAP[ext]||"roms"};
- }));
+ }),{path:""});
 }
 function upload(inp){
  let fs=[...inp.files];if(!fs.length)return;inp.value='';

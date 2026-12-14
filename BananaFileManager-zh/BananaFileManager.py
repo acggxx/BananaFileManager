@@ -931,7 +931,7 @@ html.dark .bar select{background:#232c37;border-color:#33404e;color:#cfe0f2}
 <div class="bar"><span class="upbtns"><button onclick="document.getElementById('u').click()">⬆ 上传文件</button>
 <input id="u" type="file" multiple style="display:none" onchange="upload(this)">
 <button onclick="document.getElementById('ud').click()">📁 上传文件夹</button>
-<input id="ud" type="file" multiple webkitdirectory directory style="display:none" onchange="uploadDir(this)"></span>
+<input id="ud" type="file" multiple webkitdirectory directory style="display:none" onchange="uploadDir(this)"><button onclick="document.getElementById('ur').click()" title="按游戏后缀自动归类到 roms/<机种>/ 目录">🎮 智能传游戏</button><input id="ur" type="file" multiple style="display:none" onchange="uploadRom(this)"></span>
 <input id="nd" placeholder="新文件夹名"><button onclick="mkdir()">新建文件夹</button>
 <button id="paste" class="off" disabled onclick="pasteClip()" title="先点某个文件的「复制」或「移动」">📋 粘贴</button>
 <span id="clipinfo" class="clipinfo"></span>
@@ -1025,6 +1025,15 @@ function upUI(o){
  if(o.spd!=null&&o.spd!==L.spd){L.spd=o.spd;UE.spd.textContent=o.spd}
  if(o.eta!=null&&o.eta!==L.eta){L.eta=o.eta;UE.eta.textContent=o.eta}
  if(o.cnt!=null&&o.cnt!==L.cnt){L.cnt=o.cnt;UE.cnt.textContent=o.cnt}}
+
+const ROM_MAP={nds:"roms/nds",gba:"roms/gba",gbc:"roms/gbc",gb:"roms/gb",nes:"roms/nes",fds:"roms/fds",sfc:"roms/snes",smc:"roms/snes",iso:"roms/psp",cso:"roms/psp",chd:"roms/psx",pbp:"roms/psx",z64:"roms/n64",n64:"roms/n64",v64:"roms/n64",md:"roms/megadrive",gen:"roms/megadrive",smd:"roms/megadrive",cia:"roms/3ds","3ds":"roms/3ds",p8:"roms/pico-8",gg:"roms/gamegear",sms:"roms/mastersystem",pce:"roms/pcengine",ws:"roms/wonderswan",wsc:"roms/wonderswancolor",ngp:"roms/ngp",ngc:"roms/ngpc",d64:"roms/c64",prg:"roms/c64"};
+function uploadRom(inp){
+ let fs=[...inp.files];if(!fs.length)return;inp.value="";
+ enqueue(fs.map(f=>{
+  let ext=(f.name.split(".").pop()||"").toLowerCase();
+  return {f:f,sub:ROM_MAP[ext]||"roms"};
+ }));
+}
 function upload(inp){
  let fs=[...inp.files];if(!fs.length)return;inp.value='';
  /* 续传走自己的临时文件框，这里只管普通上传，互不干扰 */

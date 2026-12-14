@@ -80,6 +80,161 @@ def T(zh, en):
     return en if EN else zh
 
 
+
+# ---- Pure-Python QR Code (Version 2, 25x25, ECC-L, byte mode, up to 32 bytes) ----
+def _qr_matrix(text):
+    data = text.encode("utf-8")[:32]
+    # Build bit stream: mode 0100 (4b) + len (8b) + data + terminator + pad to 34 bytes
+    bits = [0, 1, 0, 0]
+    n = len(data)
+    for i in range(7, -1, -1):
+        bits.append((n >> i) & 1)
+    for b in data:
+        for i in range(7, -1, -1):
+            bits.append((b >> i) & 1)
+    bits.extend([0] * min(4, 34 * 8 - len(bits)))
+    while len(bits) % 8:
+        bits.append(0)
+    cw = []
+    for i in range(0, len(bits), 8):
+        v = 0
+        for j in range(8):
+            v = (v << 1) | bits[i + j]
+        cw.append(v)
+    pad = [0xEC, 0x11]
+    pi = 0
+    while len(cw) < 34:
+        cw.append(pad[pi & 1])
+        pi += 1
+
+    # Reed-Solomon ECC (10 error correction codewords for V2-L)
+    def gf_mul(a, b):
+        res = 0
+        for _ in range(8):
+            if b & 1:
+                res ^= a
+            hi = a & 0x80
+            a = (a << 1) & 0xFF
+            if hi:
+                a ^= 0x1D
+            b >>= 1
+        return res
+
+    gen = [1]
+    p = 1
+    for _ in range(10):
+        ng = [0] * (len(gen) + 1)
+        for i, c in enumerate(gen):
+            ng[i] ^= c
+            ng[i + 1] ^= gf_mul(c, p)
+        gen = ng
+        p = gf_mul(p, 2)
+    ecc = list(cw) + [0] * 10
+    for i in range(34):
+        coef = ecc[i]
+        if coef:
+            for j in range(1, 11):
+                ecc[i + j] ^= gf_mul(gen[j], coef)
+    all_cw = cw + ecc[34:]
+
+    sz = 25
+    m = [[-1] * sz for _ in range(sz)]
+    fn = [[False] * sz for _ in range(sz)]
+
+    def put_finder(r0, c0):
+        for dr in range(-1, 8):
+            for dc in range(-1, 8):
+                r, c = r0 + dr, c0 + dc
+                if 0 <= r < sz and 0 <= c < sz:
+                    in7 = 0 <= dr <= 6 and 0 <= dc <= 6
+                    on = in7 and (dr in (0, 6) or dc in (0, 6) or (2 <= dr <= 4 and 2 <= dc <= 4))
+                    m[r][c] = 1 if on else 0
+                    fn[r][c] = True
+
+    put_finder(0, 0)
+    put_finder(0, sz - 7)
+    put_finder(sz - 7, 0)
+
+    # Alignment pattern at (18, 18) for Version 2
+    for dr in range(-2, 3):
+        for dc in range(-2, 3):
+            r, c = 18 + dr, 18 + dc
+            m[r][c] = 1 if (abs(dr) == 2 or abs(dc) == 2 or (dr == 0 and dc == 0)) else 0
+            fn[r][c] = True
+
+    # Timing patterns & dark module
+    for i in range(8, sz - 8):
+        m[6][i] = m[i][6] = 1 if (i % 2 == 0) else 0
+        fn[6][i] = fn[i][6] = True
+    m[sz - 8][8] = 1
+    fn[sz - 8][8] = True
+
+    # Reserve format info cells
+    for i in range(9):
+        if i != 6:
+            fn[8][i] = fn[i][8] = True
+    for i in range(8):
+        fn[8][sz - 1 - i] = fn[sz - 1 - i][8] = True
+
+    # Place data bits with mask 0 ((r + c) % 2 == 0)
+    stream = []
+    for b in all_cw:
+        for i in range(7, -1, -1):
+            stream.append((b >> i) & 1)
+    bi = 0
+    col = sz - 1
+    up = True
+    while col > 0:
+        if col == 6:
+            col -= 1
+        rows = range(sz - 1, -1, -1) if up else range(sz)
+        for row in rows:
+            for dc in (0, -1):
+                c = col + dc
+                if not fn[row][c]:
+                    bit = stream[bi] if bi < len(stream) else 0
+                    bi += 1
+                    if (row + c) % 2 == 0:
+                        bit ^= 1
+                    m[row][c] = bit
+        col -= 2
+        up = not up
+
+    # Format info for ECC-L (01) + Mask 0 (000) -> 0x77C4 (MSB first)
+    fmt = 0x77C4
+    coords1 = [(8, 0), (8, 1), (8, 2), (8, 3), (8, 4), (8, 5), (8, 7), (8, 8),
+               (7, 8), (5, 8), (4, 8), (3, 8), (2, 8), (1, 8), (0, 8)]
+    coords2 = [(sz - 1, 8), (sz - 2, 8), (sz - 3, 8), (sz - 4, 8), (sz - 5, 8),
+               (sz - 6, 8), (sz - 7, 8), (8, sz - 8), (8, sz - 7), (8, sz - 6),
+               (8, sz - 5), (8, sz - 4), (8, sz - 3), (8, sz - 2), (8, sz - 1)]
+    for i in range(15):
+        bit = (fmt >> (14 - i)) & 1
+        r1, c1 = coords1[i]
+        r2, c2 = coords2[i]
+        m[r1][c1] = bit
+        m[r2][c2] = bit
+    return m
+
+
+NOSLEEP_FILE = "/run/banana/inhibit-sleep"
+
+
+def nosleep_on():
+    return os.path.exists(NOSLEEP_FILE)
+
+
+def toggle_nosleep():
+    try:
+        if os.path.exists(NOSLEEP_FILE):
+            os.unlink(NOSLEEP_FILE)
+            return False
+        os.makedirs(os.path.dirname(NOSLEEP_FILE), exist_ok=True)
+        with open(NOSLEEP_FILE, "w") as f:
+            f.write("BananaFileManager\n")
+        return True
+    except OSError:
+        return nosleep_on()
+
 def running():
     try:
         return ":8443 " in subprocess.run(["netstat", "-lnt"], capture_output=True,
@@ -189,7 +344,6 @@ def main():
             sdl2.SDL_FreeSurface(surf)
             return h
 
-        # BananaOS pixel-card palette (consistent with Syncthing / LinkSave / NetBoost)
         BG = (30, 34, 51)
         GRID = (37, 42, 64)
         CARD = (36, 40, 59)
@@ -205,14 +359,12 @@ def main():
         DIM = (120, 124, 153)
         INK = (26, 27, 38)
 
-        # Background + 16px pixel grid
         rect(0, 0, 640, 480, BG)
         for gy in range(0, 480, 16):
             rect(0, gy, 640, 1, GRID)
         for gx in range(0, 640, 16):
             rect(gx, 0, 1, 480, GRID)
 
-        # Main outer card
         box(24, 20, 592, 440, CARD, BORDER, 2)
 
         # Header panel
@@ -220,44 +372,66 @@ def main():
         text(fbig, "BananaFileManager", 64, 48, GOLD)
         text(fsmall, T("无线文件传输", "Wi-Fi File Server"), 576, 60, GRAY, right=True)
 
-        # Status panel + badge
+        # Status panel + badge + sleep-guard badge
         on = running()
+        ns = nosleep_on()
         box(44, 110, 552, 56, PANEL, (65, 166, 181) if on else EDGE, 2)
         if on:
-            box(60, 123, 132, 30, (31, 77, 58), (79, 214, 190), 2)
-            text(fsmall, T("● 运行中", "● Running"), 126, 128, GREEN, center=True)
+            box(60, 123, 124, 30, (31, 77, 58), (79, 214, 190), 2)
+            text(fsmall, T("● 运行中", "● Running"), 122, 128, GREEN, center=True)
         else:
-            box(60, 123, 132, 30, (51, 56, 77), BORDER, 2)
-            text(fsmall, T("○ 未运行", "○ Stopped"), 126, 128, (169, 177, 214), center=True)
-        text(fsmall, T("端口 8080 (HTTP) / 8443 (HTTPS)", "Ports 8080 (HTTP) / 8443 (HTTPS)"), 208, 129, BODY)
+            box(60, 123, 124, 30, (51, 56, 77), BORDER, 2)
+            text(fsmall, T("○ 未运行", "○ Stopped"), 122, 128, (169, 177, 214), center=True)
+        text(fsmall, T("HTTP 8080 / HTTPS 8443", "HTTP 8080 / HTTPS 8443"), 198, 129, BODY)
+        if ns:
+            box(446, 123, 134, 30, (58, 46, 22), GOLD, 2)
+            text(fsmall, T("防休眠: 开", "Awake: ON"), 513, 128, GOLD, center=True)
+        else:
+            box(446, 123, 134, 30, (40, 44, 62), EDGE, 1)
+            text(fsmall, T("防休眠: 关", "Awake: OFF"), 513, 128, DIM, center=True)
 
-        # Address & tips panel
+        # Address & QR panel
         box(44, 178, 552, 188, PANEL, EDGE, 1)
-        text(fsmall, T("电脑或手机浏览器打开：", "Open in browser:"), 64, 192, GRAY)
+        text(fsmall, T("电脑或手机浏览器打开（右侧可扫码）：", "Open in browser (or scan QR):"), 64, 192, GRAY)
         addrs = ips()
-        ay = 222
+        ay = 224
         if addrs:
             for ip in addrs[:2]:
-                text(fmed, "http://%s:8080/" % ip, 76, ay, GREEN2)
+                text(fmed, "http://%s:8080/" % ip, 68, ay, GREEN2)
                 ay += 28
-                text(fsmall, "https://%s:8443/" % ip, 76, ay, (250, 245, 200))
+                text(fsmall, "https://%s:8443/" % ip, 68, ay, (250, 245, 200))
                 ay += 26
+            # Draw QR code for primary HTTP URL on the right
+            qr_url = "http://%s:8080/" % addrs[0]
+            qm = _qr_matrix(qr_url)
+            qsz = len(qm)
+            cell = 5
+            qx = 446
+            qy = 200
+            rect(qx - 6, qy - 6, qsz * cell + 12, qsz * cell + 12, (255, 255, 255))
+            for rr in range(qsz):
+                for cc in range(qsz):
+                    if qm[rr][cc]:
+                        rect(qx + cc * cell, qy + rr * cell, cell, cell, (18, 22, 34))
+            text(fsmall, T("手机扫码直达", "Scan to open"), qx + (qsz * cell) // 2, qy + qsz * cell + 10, DIM, center=True)
         else:
-            text(fmed, T("未检测到局域网连接", "No network detected"), 76, ay, (247, 118, 142))
-        text(fsmall, T("无需账号密码 · HTTP 更快，HTTPS 首次点高级继续",
-                       "No password · HTTP is faster; HTTPS needs Advanced > Proceed"), 64, 336, DIM)
+            text(fmed, T("未检测到局域网连接", "No network detected"), 68, ay, (247, 118, 142))
+        text(fsmall, T("无需账号密码 · 传大文件建议按 Y 开启防休眠",
+                       "No password · Press Y for Awake on large files"), 64, 338, DIM)
 
-        # Toast message if active
         if msg and time.time() < msg_until:
             box(44, 344, 552, 28, (47, 53, 73), BLUE, 1)
             text(fsmall, msg, 320, 348, (255, 205, 110), center=True)
 
-        # Bottom action buttons
-        box(44, 386, 264, 52, GOLD, GOLD, 2)
-        text(fmed, "[A] " + (T("停止服务", "Stop Server") if on else T("启动服务", "Start Server")),
-             176, 399, INK, center=True)
-        box(332, 386, 264, 52, (47, 53, 73), BLUE, 2)
-        text(fmed, T("[B] 返回主菜单", "[B] Exit"), 464, 399, (224, 230, 255), center=True)
+        # Bottom action buttons: [A] Start/Stop, [Y] Sleep Guard, [B] Exit
+        box(44, 386, 176, 52, GOLD, GOLD, 2)
+        text(fsmall, "[A] " + (T("停止服务", "Stop") if on else T("启动服务", "Start")),
+             132, 401, INK, center=True)
+        box(232, 386, 176, 52, (47, 53, 73), GOLD if ns else GREEN, 2)
+        text(fsmall, "[Y] " + (T("关防休眠", "Awake OFF") if ns else T("开防休眠", "Awake ON")),
+             320, 401, GOLD if ns else GREEN, center=True)
+        box(420, 386, 176, 52, (47, 53, 73), BLUE, 2)
+        text(fsmall, T("[B] 返回主菜单", "[B] Exit"), 508, 401, (224, 230, 255), center=True)
 
         renderer.present()
 

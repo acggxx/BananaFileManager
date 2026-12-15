@@ -1,16 +1,17 @@
 #!/usr/bin/env python3
 """Build the "drop it in /data" package: unzip, put the folders at the root, run it.
 
-    python3 tools/make-local-package.py 2.1.1            # Chinese edition
-    python3 tools/make-local-package.py 2.1.1 en         # English edition
+    python3 tools/make-local-package.py 2.2
 
-Writes dist/BananaFileManager-<version>-直接放根目录.zip (or ...-en-...zip). The
-layout is the one the 2.1 folder edition used:
+Writes dist/BananaFileManager-<version>-直接放根目录.zip. One package serves both
+languages (the server picks the system language, the page has a 🌐 switch), so
+there is no edition argument any more. The layout is the one the 2.1 folder
+edition used:
 
     BananaFileManager/                      the whole app: server, on-device menu,
                                             start/stop scripts, install.sh, the
                                             bundled sdl2, fonts, the shipped cert
-    README-FIRST-直接放根目录.txt            what to do with it, version history
+    README-FIRST.txt                        what to do with it, in both languages
     roms/ports/BananaFileManager.sh         the Ports menu entry
     roms/ports/images/BananaFileManager.png  its tile
 
@@ -32,11 +33,11 @@ import zipfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT_DIR = os.path.dirname(HERE)
 PKG = "BananaFileManager"
-FIRST = "README-FIRST-直接放根目录.txt"
+FIRST = "README-FIRST.txt"
 SKIP_DIRS = {"__pycache__", ".git"}
 SKIP_FILES = {FIRST}
 DATE = (2026, 12, 13, 0, 0, 0)
-SHOTS = re.compile(r"^## (截图|Screenshots)\s*$", re.M)
+SHOTS = re.compile(r"^## (截图|Screenshots|截图 / Screenshots)\s*$", re.M)
 FIRST_LINE = re.compile(r"^BananaFileManager [0-9][0-9.]* —— ", re.M)
 
 
@@ -66,17 +67,15 @@ def collect(src_dir):
 
 def main():
     if len(sys.argv) < 2:
-        raise SystemExit("usage: make-local-package.py <version> [en]")
+        raise SystemExit("usage: make-local-package.py <version>   e.g. 2.2")
     version = sys.argv[1]
-    edition = "en" if len(sys.argv) > 2 and sys.argv[2] == "en" else "zh"
-    src_dir = os.path.join(ROOT_DIR, "BananaFileManager-%s" % edition)
+    src_dir = os.path.join(ROOT_DIR, "BananaFileManager")
     if not os.path.isdir(src_dir):
-        raise SystemExit("no such edition folder: %s" % src_dir)
+        raise SystemExit("no app folder: %s" % src_dir)
 
     out_dir = os.path.join(ROOT_DIR, "dist")
     os.makedirs(out_dir, exist_ok=True)
-    tag = "" if edition == "zh" else "-en"
-    out = os.path.join(out_dir, "BananaFileManager-%s%s-直接放根目录.zip" % (version, tag))
+    out = os.path.join(out_dir, "BananaFileManager-%s-直接放根目录.zip" % version)
 
     entries = collect(src_dir)
     extras = [

@@ -19,32 +19,31 @@ name search · folder download as ZIP · dark theme · touch layout.
 |---|---|
 | ![English edition: file list, three rows ticked for one action](docs/screenshots/en-desktop.png) | ![中文版：文件列表，勾选三行做批量操作](docs/screenshots/zh-desktop.png) |
 
-暗色主题、子目录、手机竖屏的样子在各自版本的说明里：
-[中文说明](BananaFileManager-zh/README.md#截图) · [English README](BananaFileManager-en/README.md#screenshots)。
+暗色主题、子目录、手机竖屏的样子在[包内说明](BananaFileManager/README.md)里
+（[中文](BananaFileManager/README.md#截图--screenshots) · [English](BananaFileManager/README.md#english)）。
 截图是在 RG DS Plus 上跑的真实界面，列表里是卡里真实的文件。
 
-Dark theme, a subfolder and the phone layout are in each edition's README:
-[中文说明](BananaFileManager-zh/README.md#截图) · [English README](BananaFileManager-en/README.md#screenshots).
-Captured from the real UI on an RG DS Plus; the rows are what a card really holds.
+Dark theme, a subfolder and the phone layout are in the
+[package README](BananaFileManager/README.md). Captured from the real UI on an
+RG DS Plus; the rows are what a card really holds.
 
-## 语言版本 / Editions
+## 语言 / Languages
 
-| 目录 | 说明 | Docs |
-|---|---|---|
-| [`BananaFileManager-zh/`](BananaFileManager-zh/) | 中文版 | [中文说明](BananaFileManager-zh/README.md) |
-| [`BananaFileManager-en/`](BananaFileManager-en/) | English edition | [English README](BananaFileManager-en/README.md) |
+一个包、一份代码，两种语言：`BananaFileManager.py` 里带 `TPL_ZH` / `TPL_EN` 两份页面模板。
+界面默认跟系统语言走（`/data/banana/settings.conf` 的 `language=`，其次 `$LANG`）；网页右上角
+**🌐** 一键切换，选择记在当前浏览器（cookie `bfm_lang`）；`BFM_LANG=zh|en` 可强制指定。
+掌机菜单 `menu.py` 和安装 / 启停脚本也按系统语言出中文或英文。
 
-两个版本功能完全一致，只是界面语言不同；装到设备上的路径也相同
-（`/data/BananaFileManager`），**装一个就行**。
-
-Both editions have exactly the same features and install to the same path
-(`/data/BananaFileManager`), so pick one — installing the other replaces it.
+One package, one codebase, two languages: `BananaFileManager.py` carries both page
+templates (`TPL_ZH` / `TPL_EN`). The UI follows the system language (`language=` in
+`/data/banana/settings.conf`, then `$LANG`); **🌐** in the page header flips it for
+that browser only (cookie `bfm_lang`); `BFM_LANG=zh|en` forces one. The handheld
+menu and the shell scripts follow the same setting.
 
 ## 安装 / Install
 
 ```sh
-sh BananaFileManager-zh/install.sh    # 中文版
-sh BananaFileManager-en/install.sh    # English edition
+sh BananaFileManager/install.sh
 ```
 
 脚本会装到 `/data/BananaFileManager`、装好 Ports 菜单入口和图标、启动服务并打印访问地址。
@@ -64,8 +63,7 @@ sh stop.sh       # 停止 / stop
 不想跑安装脚本的话，`tools/make-local-package.py` 打的是「直接放根目录」的整目录包：
 
 ```sh
-python3 tools/make-local-package.py 2.1.1        # 中文版
-python3 tools/make-local-package.py 2.1.1 en     # English edition
+python3 tools/make-local-package.py 2.2
 ```
 
 解压出来是一个 `BananaFileManager/` 文件夹（含 `libs/`、`fonts/`、证书、Ports 入口），
@@ -75,7 +73,7 @@ python3 tools/make-local-package.py 2.1.1 en     # English edition
 That script builds the drop-in folder instead:
 
 ```sh
-python3 tools/make-local-package.py 2.1.1 en
+python3 tools/make-local-package.py 2.2
 ```
 
 Unzip it, put the `BananaFileManager/` folder at the root of `/data`, run `sh start.sh`.
@@ -92,11 +90,12 @@ https://<掌机IP>:8443/    自签证书，首次点「高级 → 继续访问�
 
 打开就是文件列表，没有登录页。上传可以多选、可以把整个文件夹拖进页面；进度框下面
 一个按钮管暂停 / 继续，一个「✕ 取消上传」（点两下确认）。关掉页面也不丢进度，
-下次打开会问要不要接着上次的任务。
+下次打开会问要不要接着上次的任务。右上角 🌐 切换中文 / English（默认跟系统语言）。
 
 The page is the file list, no login. Upload in bulk or drag folders onto the page;
 one button pauses and resumes, one cancels (two taps). Closing the page keeps the
-resume offsets and the next visit offers to continue.
+resume offsets and the next visit offers to continue. 🌐 in the header switches
+Chinese / English (system language by default).
 
 ## 安全 / Security
 
@@ -111,7 +110,7 @@ the first start instead.
 ## Store 版 / The Store package
 
 ```sh
-python3 tools/make-store-package.py 2.1.1    # -> dist/BananaFileManager-2.1.1-aarch64.zip
+python3 tools/make-store-package.py 2.2      # -> dist/BananaFileManager-2.2-aarch64.zip
 ```
 
 BananaOS 的 App Store 装的是这个包：服务器 + `launch.sh` / `stop.sh` + `VERSION` +
@@ -126,18 +125,24 @@ Store's tile is the way in: one press starts it, another stops it.
 ## 目录结构 / Layout
 
 ```
-BananaFileManager-zh/     中文版整包 / Chinese package
-BananaFileManager-en/     English edition package
-  BananaFileManager.py      服务器（标准库 HTTP + TLS + 文件管理）
-  menu.py                   掌机上的 SDL2 菜单 / on-device SDL2 menu
-  install.sh                一键安装 / one-shot installer
-  start.sh / stop.sh        启停守护进程 / start and stop the daemon
-  ports/                    Ports 入口 → /data/roms/ports/
-  images/                   Ports 图标 / icon
-  cert/                     自签证书与私钥 / self-signed cert and key
-  fonts/  libs/             字体与随包 PySDL2 / bundled font and PySDL2
-store/                    Store 包的启动脚本与说明 / the Store package's scripts
-tools/make-store-package.py  打包脚本 / builds the zip above
+BananaFileManager/         中英双语整包（界面、脚本、文档都随系统语言切换）
+                           one bilingual package — UI, scripts and docs follow
+                           the system language (BFM_LANG=zh|en, settings.conf,
+                           LANG); the page also has a 🌐 switch in the top-right
+  BananaFileManager.py     服务器（标准库 HTTP + TLS + 文件管理）
+                           server (stdlib HTTP + TLS + file manager)
+  menu.py                  掌机上的 SDL2 菜单 / on-device SDL2 menu
+  install.sh               一键安装 / one-shot installer
+  start.sh / stop.sh       启停守护进程 / start and stop the daemon
+  ports/                   Ports 入口 → /data/roms/ports/ + 图标 / icon
+  images/                  Ports 图标 / 256 px icon
+  cert/                    自签证书与私钥 / self-signed cert and key
+  fonts/  libs/            字体与随包 PySDL2 / bundled font and PySDL2
+  README.md               完整说明（中英）/ full manual (zh + en)
+  README-FIRST.txt         首次安装速览 / quick start
+store/                     Store 包的启动脚本与说明 / the Store package's scripts
+tools/make-local-package.py  打整包 zip / builds the local zip
+tools/make-store-package.py  打 Store 包 / builds the Store zip
 ```
 
 ## 授权 / License

@@ -22,11 +22,11 @@ ROOT_DIR = os.path.dirname(HERE)
 PKG = "BananaFileManager"
 
 FILES = [
-    ("BananaFileManager-en/BananaFileManager.py", PKG + "/BananaFileManager.py", 0o644),
+    ("BananaFileManager/BananaFileManager.py", PKG + "/BananaFileManager.py", 0o644),
     ("store/launch.sh", PKG + "/launch.sh", 0o755),
     ("store/stop.sh", PKG + "/stop.sh", 0o755),
     ("store/README.md", PKG + "/README.md", 0o644),
-    ("BananaFileManager-en/images/BananaFileManager.png", PKG + "/images/icon-256.png", 0o644),
+    ("BananaFileManager/images/BananaFileManager.png", PKG + "/images/icon-256.png", 0o644),
 ]
 
 

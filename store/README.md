@@ -24,11 +24,15 @@ closing the page on a 3 GB file and opening it again offers to carry on.
 
 ## Start and stop
 
-The Store's tile starts it, and pressing it again stops it. From a shell:
+The Store's tile opens BananaFileManager's on-screen menu: service state, every
+address and a QR code to scan. **A** starts or stops the browser server, **Y**
+toggles the sleep guard, **B** exits; 30 s with no input exits back to the menu
+too. From a shell:
 
 ```sh
-sh launch.sh     # start (or stop, if it is running)
-sh stop.sh       # stop
+sh launch.sh              # the on-device menu (starts/stops the server from it)
+sh start.sh               # start the server only
+sh stop.sh                # stop it
 ```
 
 It serves two roots, the same ones the card always has: card 1 (`/data`) and card

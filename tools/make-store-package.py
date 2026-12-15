@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
 """Build the package the BananaOS Store downloads.
 
-    python3 tools/make-store-package.py 2.1
+    python3 tools/make-store-package.py 2.3
 
-Writes dist/BananaFileManager-2.1-aarch64.zip: one root folder (BananaFileManager/)
-holding the server, launch.sh and stop.sh, VERSION and the 256 px icon. The name is
-the `asset` in BananaLinux's store/catalog.json, so the two have to agree:
+Writes dist/BananaFileManager-<version>-aarch64.zip: one root folder
+(BananaFileManager/) holding the server, the on-device SDL2 menu (menu.py plus
+the bundled PySDL2 and Pixelify font), its launchers (launch.sh/start.sh/stop.sh),
+VERSION and the 256 px icon. The name is the `asset` in BananaLinux's
+store/catalog.json, so the two have to agree:
 
     "asset": "BananaFileManager-{version}-aarch64.zip"
 
-No certificate, no PySDL2, no font: the on-device menu is banana-ui's, and the
-certificate is made on the handheld's first start (see make_certificate()).
+No certificate: the certificate is made on the handheld's first start (see
+make_certificate() in BananaFileManager.py).
 """
 import os
 import stat
@@ -23,22 +25,39 @@ PKG = "BananaFileManager"
 
 FILES = [
     ("BananaFileManager/BananaFileManager.py", PKG + "/BananaFileManager.py", 0o644),
+    ("BananaFileManager/menu.py", PKG + "/menu.py", 0o644),
+    ("BananaFileManager/start.sh", PKG + "/start.sh", 0o755),
+    ("BananaFileManager/stop.sh", PKG + "/stop.sh", 0o755),
     ("store/launch.sh", PKG + "/launch.sh", 0o755),
-    ("store/stop.sh", PKG + "/stop.sh", 0o755),
     ("store/README.md", PKG + "/README.md", 0o644),
     ("BananaFileManager/images/BananaFileManager.png", PKG + "/images/icon-256.png", 0o644),
+    ("BananaFileManager/fonts/PixelifySans-Medium.ttf", PKG + "/fonts/PixelifySans-Medium.ttf", 0o644),
 ]
+# The bundled PySDL2 (pure Python, system libSDL2 is on the image) goes along
+# so the Store's copy has its own menu even without PortMaster installed.
+for dp, _, fs in os.walk(os.path.join(ROOT_DIR, "BananaFileManager", "libs", "sdl2")):
+    for f in sorted(fs):
+        if f.endswith(".py"):
+            src = os.path.join(dp, f)
+            FILES.append((os.path.relpath(src, ROOT_DIR).replace(os.sep, "/"),
+                          PKG + "/libs/sdl2/" + os.path.relpath(os.path.join(dp, f),
+                                                               os.path.join(ROOT_DIR, "BananaFileManager", "libs", "sdl2")).replace(os.sep, "/"),
+                          0o644))
 
 
 def main():
     version = sys.argv[1] if len(sys.argv) > 1 else ""
     if not version:
-        raise SystemExit("usage: make-store-package.py <version>   e.g. 2.1")
+        raise SystemExit("usage: make-store-package.py <version>   e.g. 2.3")
     out_dir = os.path.join(ROOT_DIR, "dist")
     os.makedirs(out_dir, exist_ok=True)
     out = os.path.join(out_dir, "BananaFileManager-%s-aarch64.zip" % version)
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+        seen = set()
         for src, name, mode in FILES:
+            if name in seen:
+                continue
+            seen.add(name)
             path = os.path.join(ROOT_DIR, src)
             info = zipfile.ZipInfo(name, date_time=(2026, 12, 12, 0, 0, 0))
             info.external_attr = (stat.S_IFREG | mode) << 16

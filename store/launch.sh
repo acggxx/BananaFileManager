@@ -1,53 +1,58 @@
 #!/bin/sh
-# BananaFileManager, as the Store's tile runs it: one press starts the server,
-# another stops it, and the menu comes back at once either way.
-#
-# Nothing here writes outside the app's own folder: the certificate (when there is
-# one), the log and the pid file live in data/, which an update leaves alone.
+# BananaFileManager, as the Store's tile runs it: the handheld's own SDL2 menu
+# (service state, every address with a QR code; A starts/stops the browser
+# server, Y toggles the sleep guard, B exits; 30 s with no input exits too).
+# What changes (certificate, logs, pid, cache) stays in data/, kept by updates.
+# If the menu cannot start at all, the server is started directly and the log
+# says why, so the web page still works.
 D=$(cd "$(dirname "$0")" && pwd)
 export BFM_DIR="$D/data"
-PIDF="$BFM_DIR/BananaFileManager.pid"
-LOG="$BFM_DIR/BananaFileManager.log"
 mkdir -p "$BFM_DIR"
+LOG="$BFM_DIR/launcher.log"
 
-running() {
-    [ -f "$PIDF" ] || return 1
-    P=$(cat "$PIDF" 2>/dev/null)
-    [ -n "$P" ] && kill -0 "$P" 2>/dev/null
+note() {
+    echo "$(date '+%F %T') $*" >>"$LOG" 2>/dev/null
 }
 
-# A live process is not enough: it can be looping on "address already in use",
-# which is what a second copy, or another program on 8080, makes it do.
-listening() {
-    python3 -c 'import socket, sys
-s = socket.socket(); s.settimeout(0.4)
-sys.exit(0 if s.connect_ex(("127.0.0.1", int(sys.argv[1]))) == 0 else 1)' 8080 2>/dev/null
-}
-
-if running && listening; then
-    sh "$D/stop.sh"
-    exit 0
-fi
-
-# a pid file left by a crash says nothing about a server that is gone
-[ -f "$PIDF" ] && sh "$D/stop.sh" >/dev/null 2>&1
-rm -f "$PIDF"
-cd "$D" || exit 1
-# --daemon double-forks out of the tile's process group, so the menu going away
-# does not take the server with it
-python3 "$D/BananaFileManager.py" --daemon
-
-i=0
-while [ $i -lt 40 ]; do
-    listening && break
-    sleep 0.05
-    i=$((i+1))
+# ---- PySDL2：包内 libs 优先，其次 PortMaster / 系统 ----
+PP="$D/libs"
+for p in /data/roms/ports/PortMaster/exlibs /data/portmaster-fix \
+         /usr/share/banana/portmaster-fix /usr/share/banana/portmaster; do
+    [ -d "$p" ] && PP="$PP:$p"
 done
-if listening; then
-    echo "BananaFileManager is up: http://<this handheld's address>:8080/"
-    echo "(the address is in Settings > Network; the log is $LOG)"
-else
-    echo "BananaFileManager did not come up: is 8080 taken? See $LOG"
-    tail -12 "$LOG" 2>/dev/null
-    exit 1
+export PYTHONPATH="$PP${PYTHONPATH:+:$PYTHONPATH}"
+export PYSDL2_DLL_PATH=/usr/lib
+export SDL_VIDEODRIVER=${SDL_VIDEODRIVER:-kmsdrm}
+export SDL_KMSDRM_REQUIRE_DRM_MASTER=0
+export SDL_KMSDRM_FIRST=${BANANA_TOP:-DSI-2}
+# 着色器/字体缓存写到数据分区，别去撞只读的 /root
+export XDG_CACHE_HOME="$BFM_DIR/cache"
+mkdir -p "$XDG_CACHE_HOME" 2>/dev/null
+
+# 每次启动换新日志，上一次留作 menu.log.prev（排障时看崩溃那次）
+[ -s "$BFM_DIR/menu.log" ] && mv -f "$BFM_DIR/menu.log" "$BFM_DIR/menu.log.prev" 2>/dev/null
+: >"$BFM_DIR/menu.log" 2>/dev/null
+
+note "=== launch: $(command -v python3) | PYTHONPATH=$PYTHONPATH"
+note "    SDL_KMSDRM_FIRST=$SDL_KMSDRM_FIRST BANANA_TOP=$BANANA_TOP"
+python3 -c "import sdl2, sdl2.ext, sdl2.sdlttf" 2>>"$LOG" \
+    || note "!! sdl2 导入失败（上面是原始报错）"
+
+python3 "$D/menu.py" >>"$BFM_DIR/menu.log" 2>&1
+S=$?
+note "menu exit=$S"
+
+# 换面板名再试一次：有的机器只有 DSI-1 / HDMI，写死 DSI-2 时 SDL 找不到设备就黑屏退出
+if [ "$S" -ne 0 ]; then
+    ( unset SDL_KMSDRM_FIRST; python3 "$D/menu.py" >>"$BFM_DIR/menu.log" 2>&1 ); S=$?
+    note "retry without SDL_KMSDRM_FIRST: exit=$S"
 fi
+
+# 菜单还是起不来：别让人干瞪眼，直接把服务拉起来，网页照样能用
+if [ "$S" -ne 0 ]; then
+    note "!! 菜单不可用，直接启动服务"
+    sh "$D/start.sh" >>"$LOG" 2>&1
+    note "start.sh done"
+fi
+
+exit 0

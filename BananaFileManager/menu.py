@@ -31,12 +31,13 @@ import subprocess
 
 warnings.filterwarnings("ignore", category=DeprecationWarning)
 
-# 装在哪就在哪跑：优先 BFM_DIR，其次标准位置，最后脚本自己所在的目录
-# （放在第二张卡的 roms/ports 里时，标准位置不存在，就按实际路径走）
+# 装在哪就在哪跑：脚本/库/字体跟着 menu.py 所在的目录；可变状态（日志、证书、pid）
+# 在 BFM_DIR（Store 包指向自己的 data/，Ports/本地包默认就是这一目录）。
+# Scripts, libs and fonts live beside menu.py; mutable state (log, cert, pid)
+# stays in BFM_DIR (the Store package points it at data/, kept across updates).
 _HERE = os.path.dirname(os.path.abspath(__file__))
-D = os.environ.get("BFM_DIR") or (
-    "/data/BananaFileManager" if os.path.exists("/data/BananaFileManager/menu.py") else _HERE)
-LOG = D + "/menu.log"
+D = _HERE
+LOG = (os.environ.get("BFM_DIR") or _HERE) + "/menu.log"
 
 # ---- 让 sdl2 找得到：包内优先，其次 PortMaster，最后系统 ----
 for _p in (
@@ -287,8 +288,8 @@ def toggle_nosleep():
 
 def running():
     try:
-        return ":8443 " in subprocess.run(["netstat", "-lnt"], capture_output=True,
-                                          text=True, timeout=2).stdout
+        out = subprocess.run(["netstat", "-lnt"], capture_output=True, text=True, timeout=2).stdout
+        return bool(re.search(r":(?:8080|8443)\s", out))
     except Exception:
         return False
 

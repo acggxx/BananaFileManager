@@ -1,24 +1,28 @@
 #!/usr/bin/env python3
-"""BananaFileManager 掌机交互菜单（SDL2/KMSDRM，用 PortMaster 同款 sdl2.ext 高层 API）。
+"""BananaFileManager 掌机交互菜单（SDL2/KMSDRM）。
 
-由 Ports 入口调用，此时 banana-ui 已让出 DRM master。
-显示服务状态 + 所有 IP 地址和二维码；A 键开/关服务，Y 键开/关防休眠，B 键退出；
-30 秒无操作自动退出。中英文同一份代码：T(中文, English) 按系统语言取文案——
-先看 BFM_LANG，再看 /data/banana/settings.conf 的 language=，都没有就中文；
-系统里找不到中文字体时也说英文，不至于屏幕上一堆方框。
+由 Ports/商店入口调用，此时 banana-ui 已让出 DRM master。
+单屏掌机：640×480 逻辑画布，显示状态、IP 与二维码；A 开/关服务，Y 开/关防休眠，
+B 退出，30 秒无操作自动退出。
+RG DS / RG DS Plus（双屏）：自动从 KMS 读面板分辨率（640×480 或 1024×768），
+同一份 640×480 逻辑布局缩放到两块屏——上屏为状态/地址/操作卡片，下屏为大幅
+二维码与连接提示，两屏同步刷新；上屏三个按钮也支持触摸。BFM_SINGLE_SCREEN=1
+可强制单屏，BFM_FORCE_DUAL=1 可在双屏机器上强制双屏（用于调试）。
 
-Interactive menu for BananaFileManager on the handheld (SDL2/KMSDRM, same
-sdl2.ext API PortMaster uses). Called from the Ports entry after banana-ui has
-released DRM master: status, every IP address and a QR code; A toggles the
-server, Y toggles the sleep guard, B exits; 30 s idle auto-exits. One file for
-both languages: T(zh, en) follows the system language (BFM_LANG, then the
-language= line in /data/banana/settings.conf, default Chinese); with no CJK
-font on the system it speaks English so the screen is never full of boxes.
+中英文同一份代码：T(中文, English) 按系统语言取文案——先看 BFM_LANG，再看
+/data/banana/settings.conf 的 language=，都没有就中文；系统里找不到中文字体时
+说英文，不至于屏幕上一堆方框。
 
-1.6 的改动都是为了"换台机器也能跑"：
-  * sdl2（PySDL2）优先用包内自带的 libs/sdl2，没装 PortMaster 的机器也能起菜单；
-  * 字体按多个位置找（含包内自带的 Pixelify），找不到中文字体就自动改用英文界面；
-  * 任何异常都写进 menu.log（带完整 traceback），并把服务直接拉起来，不至于黑屏什么都没有。
+Interactive menu for BananaFileManager on the handheld. Single-screen devices
+get the original 640×480 card; RG DS Plus gets a native dual-screen layout:
+top screen shows status/addresses/controls, bottom screen shows a large QR
+code and connection hints, refreshed together. A toggles the server, Y toggles
+the sleep guard, B exits; 30 s idle auto-exits. BFM_SINGLE_SCREEN=1 forces the
+single-screen layout, BFM_FORCE_DUAL=1 forces dual-screen for debugging.
+
+Other portability notes: bundled PySDL2 first, fonts searched in several places
+(with English fallback when no CJK font exists), and any crash is recorded in
+menu.log with a full traceback before the server is started directly.
 """
 import os
 import sys
@@ -338,16 +342,60 @@ def main():
         log("TTF init failed: %s" % sdl2.SDL_GetError())
         return 1
     sdl2.SDL_Init(sdl2.SDL_INIT_VIDEO | sdl2.SDL_INIT_JOYSTICK)
-    # 用 sdl2.ext 高层 API（PortMaster 同款）——底层 SDL_CreateWindow 在这块屏上报 CRTC 错误
-    win = sdl2.ext.Window("BananaFileManager", size=(640, 480), flags=sdl2.SDL_WINDOW_FULLSCREEN)
-    win.show()
-    renderer = sdl2.ext.Renderer(win)
+
+    # RG DS / RG DS Plus 都有两块面板：从 KMS 读真实分辨率（RG DS 640×480，
+    # RG DS Plus 1024×768），按 4:3 缩放到同一份 640×480 逻辑布局。
+    # 其它掌机只有一块屏，继续走原来的 sdl2.ext 单窗口路径。
+    wins, renderers = [], []
+    win, renderer = None, None
+    dual = False
+    panel_w, panel_h = 640, 480
+    ndisp = sdl2.SDL_GetNumVideoDisplays()
+    if ndisp:
+        mode = sdl2.SDL_DisplayMode()
+        if sdl2.SDL_GetDesktopDisplayMode(0, mode) == 0 and mode.w > 0 and mode.h > 0:
+            panel_w, panel_h = mode.w, mode.h
+    log("panel mode: %dx%d, displays=%d" % (panel_w, panel_h, ndisp))
+    if (ndisp >= 2
+            and not os.environ.get("BFM_SINGLE_SCREEN")
+            and os.environ.get("BFM_FORCE_DUAL") != "0"):
+        try:
+            for x in (0, panel_w):
+                w = sdl2.SDL_CreateWindow(b"BananaFileManager", x, 0, panel_w, panel_h,
+                                          sdl2.SDL_WINDOW_FULLSCREEN | sdl2.SDL_WINDOW_SHOWN)
+                if not w:
+                    raise RuntimeError("SDL_CreateWindow(x=%d): %s" % (x, sdl2.SDL_GetError()))
+                r = sdl2.SDL_CreateRenderer(
+                    w, -1, sdl2.SDL_RENDERER_ACCELERATED | sdl2.SDL_RENDERER_PRESENTVSYNC)
+                if not r:
+                    r = sdl2.SDL_CreateRenderer(w, -1, sdl2.SDL_RENDERER_SOFTWARE)
+                if not r:
+                    raise RuntimeError("SDL_CreateRenderer(x=%d): %s" % (x, sdl2.SDL_GetError()))
+                log("window x=%d -> display %d (%dx%d)" % (
+                    x, sdl2.SDL_GetWindowDisplayIndex(w), panel_w, panel_h))
+                wins.append(w)
+                renderers.append(r)
+            dual = True
+        except Exception:
+            log("dual screen init failed, fallback to single:\n" + traceback.format_exc())
+            for r in renderers:
+                sdl2.SDL_DestroyRenderer(r)
+            for w in wins:
+                sdl2.SDL_DestroyWindow(w)
+            wins, renderers = [], []
+    if not dual:
+        # 用 sdl2.ext 高层 API（PortMaster 同款）——底层窗口在部分屏上报 CRTC 错误
+        win = sdl2.ext.Window("BananaFileManager", size=(640, 480),
+                              flags=sdl2.SDL_WINDOW_FULLSCREEN)
+        win.show()
+        renderer = sdl2.ext.Renderer(win)
 
     cjk = CJK or LATIN
     latin = LATIN or CJK
-    fbig = ttf.TTF_OpenFont(latin.encode(), 34)
-    fmed = ttf.TTF_OpenFont(cjk.encode(), 22)
-    fsmall = ttf.TTF_OpenFont(cjk.encode(), 18)
+    fs = (panel_w / 640.0) if dual else 1.0
+    fbig = ttf.TTF_OpenFont(latin.encode(), int(34 * fs))
+    fmed = ttf.TTF_OpenFont(cjk.encode(), int(22 * fs))
+    fsmall = ttf.TTF_OpenFont(cjk.encode(), int(18 * fs))
     if not fbig or not fmed or not fsmall:
         log("font open failed: cjk=%r latin=%r err=%s" % (CJK, LATIN, sdl2.SDL_GetError()))
         return 1
@@ -360,23 +408,35 @@ def main():
             sdl2.SDL_JoystickName(joy), sdl2.SDL_JoystickNumButtons(joy)))
     else:
         log("joystick open failed: %s" % sdl2.SDL_GetError())
-    log("menu started (cjk=%r en=%s driver=%s/%s)" % (
-        CJK, EN, os.environ.get("SDL_VIDEODRIVER"), os.environ.get("SDL_KMSDRM_FIRST")))
+    log("menu started (cjk=%r en=%s driver=%s/%s dual=%s displays=%d panel=%dx%d scale=%.2f)" % (
+        CJK, EN, os.environ.get("SDL_VIDEODRIVER"), os.environ.get("SDL_KMSDRM_FIRST"),
+        dual, ndisp, panel_w, panel_h, fs))
 
     event = sdl2.SDL_Event()
+    view_w, view_h = (panel_w, panel_h) if dual else (640, 480)
+    top_wid = sdl2.SDL_GetWindowID(wins[0]) if dual else sdl2.SDL_GetWindowID(win.window)
     start_ts = time.time()
     last_draw = 0
     msg = ""
     msg_until = 0
     done = False
 
-    def draw():
-        sdl2.SDL_RenderSetLogicalSize(renderer.renderer, 640, 480)
-        r = renderer.renderer
+    PAL = dict(
+        BG=(30, 34, 51), GRID=(37, 42, 64), CARD=(36, 40, 59), PANEL=(26, 30, 46),
+        EDGE=(59, 66, 97), BORDER=(86, 95, 137), GOLD=(245, 197, 66),
+        GREEN=(115, 218, 202), GREEN2=(158, 206, 106), BLUE=(122, 162, 247),
+        BODY=(192, 202, 245), GRAY=(154, 165, 206), DIM=(120, 124, 153), INK=(26, 27, 38),
+    )
+
+    def _tools(r, logical, k=1.0):
+        sdl2.SDL_RenderSetLogicalSize(r, logical[0], logical[1])
+
+        def px(v):
+            return int(round(v * k))
 
         def rect(x, y, w, h, col):
             sdl2.SDL_SetRenderDrawColor(r, col[0], col[1], col[2], 255)
-            sdl2.SDL_RenderFillRect(r, sdl2.SDL_Rect(x, y, w, h))
+            sdl2.SDL_RenderFillRect(r, sdl2.SDL_Rect(px(x), px(y), px(w), px(h)))
 
         def box(x, y, w, h, fill, border, bw=2):
             rect(x, y, w, h, border)
@@ -390,109 +450,168 @@ def main():
             tex = sdl2.SDL_CreateTextureFromSurface(r, surf)
             w, h = surf.contents.w, surf.contents.h
             if tex:
-                dx = x - w // 2 if center else (x - w if right else x)
-                sdl2.SDL_RenderCopy(r, tex, None, sdl2.SDL_Rect(dx, y, w, h))
+                dx = px(x) - w // 2 if center else (px(x) - w if right else px(x))
+                sdl2.SDL_RenderCopy(r, tex, None, sdl2.SDL_Rect(dx, px(y), w, h))
                 sdl2.SDL_DestroyTexture(tex)
             sdl2.SDL_FreeSurface(surf)
             return h
 
-        BG = (30, 34, 51)
-        GRID = (37, 42, 64)
-        CARD = (36, 40, 59)
-        PANEL = (26, 30, 46)
-        EDGE = (59, 66, 97)
-        BORDER = (86, 95, 137)
-        GOLD = (245, 197, 66)
-        GREEN = (115, 218, 202)
-        GREEN2 = (158, 206, 106)
-        BLUE = (122, 162, 247)
-        BODY = (192, 202, 245)
-        GRAY = (154, 165, 206)
-        DIM = (120, 124, 153)
-        INK = (26, 27, 38)
+        return rect, box, text
 
-        rect(0, 0, 640, 480, BG)
+    def _state():
+        return running(), nosleep_on(), ips()
+
+    def _card(rect, box, text, on, ns, addrs):
+        """原来的 640×480 卡片；上屏传 k=1.6 即可原生铺满 1024×768。"""
+        P = PAL
+        rect(0, 0, 640, 480, P["BG"])
         for gy in range(0, 480, 16):
-            rect(0, gy, 640, 1, GRID)
+            rect(0, gy, 640, 1, P["GRID"])
         for gx in range(0, 640, 16):
-            rect(gx, 0, 1, 480, GRID)
+            rect(gx, 0, 1, 480, P["GRID"])
 
-        box(24, 20, 592, 440, CARD, BORDER, 2)
+        box(24, 20, 592, 440, P["CARD"], P["BORDER"], 2)
+        box(44, 40, 552, 58, P["PANEL"], P["EDGE"], 2)
+        text(fbig, "BananaFileManager", 64, 48, P["GOLD"])
+        text(fsmall, T("无线文件传输", "Wi-Fi File Server"), 576, 60, P["GRAY"], right=True)
 
-        # Header panel
-        box(44, 40, 552, 58, PANEL, EDGE, 2)
-        text(fbig, "BananaFileManager", 64, 48, GOLD)
-        text(fsmall, T("无线文件传输", "Wi-Fi File Server"), 576, 60, GRAY, right=True)
-
-        # Status panel + badge + sleep-guard badge
-        on = running()
-        ns = nosleep_on()
-        box(44, 110, 552, 56, PANEL, (65, 166, 181) if on else EDGE, 2)
+        box(44, 110, 552, 56, P["PANEL"], (65, 166, 181) if on else P["EDGE"], 2)
         if on:
             box(60, 123, 124, 30, (31, 77, 58), (79, 214, 190), 2)
-            text(fsmall, T("● 运行中", "● Running"), 122, 128, GREEN, center=True)
+            text(fsmall, T("● 运行中", "● Running"), 122, 128, P["GREEN"], center=True)
         else:
-            box(60, 123, 124, 30, (51, 56, 77), BORDER, 2)
+            box(60, 123, 124, 30, (51, 56, 77), P["BORDER"], 2)
             text(fsmall, T("○ 未运行", "○ Stopped"), 122, 128, (169, 177, 214), center=True)
-        text(fsmall, T("HTTP 8080 / HTTPS 8443", "HTTP 8080 / HTTPS 8443"), 198, 129, BODY)
+        text(fsmall, T("HTTP 8080 / HTTPS 8443", "HTTP 8080 / HTTPS 8443"), 198, 129, P["BODY"])
         if ns:
-            box(446, 123, 134, 30, (58, 46, 22), GOLD, 2)
-            text(fsmall, T("防休眠: 开", "Awake: ON"), 513, 128, GOLD, center=True)
+            box(446, 123, 134, 30, (58, 46, 22), P["GOLD"], 2)
+            text(fsmall, T("防休眠: 开", "Awake: ON"), 513, 128, P["GOLD"], center=True)
         else:
-            box(446, 123, 134, 30, (40, 44, 62), EDGE, 1)
-            text(fsmall, T("防休眠: 关", "Awake: OFF"), 513, 128, DIM, center=True)
+            box(446, 123, 134, 30, (40, 44, 62), P["EDGE"], 1)
+            text(fsmall, T("防休眠: 关", "Awake: OFF"), 513, 128, P["DIM"], center=True)
 
-        # Address & QR panel
-        box(44, 178, 552, 188, PANEL, EDGE, 1)
-        text(fsmall, T("电脑或手机浏览器打开（右侧可扫码）：", "Open in browser (or scan QR):"), 64, 192, GRAY)
-        addrs = ips()
+        box(44, 178, 552, 188, P["PANEL"], P["EDGE"], 1)
+        text(fsmall, T("电脑或手机浏览器打开（右侧可扫码）：", "Open in browser (or scan QR):"),
+             64, 192, P["GRAY"])
         ay = 224
         if addrs:
             for ip in addrs[:2]:
-                text(fmed, "http://%s:8080/" % ip, 68, ay, GREEN2)
+                text(fmed, "http://%s:8080/" % ip, 68, ay, P["GREEN2"])
                 ay += 28
                 text(fsmall, "https://%s:8443/" % ip, 68, ay, (250, 245, 200))
                 ay += 26
-            # Draw QR code for primary HTTP URL on the right
-            qr_url = "http://%s:8080/" % addrs[0]
-            qm = _qr_matrix(qr_url)
+            qm = _qr_matrix("http://%s:8080/" % addrs[0])
             qsz = len(qm)
             cell = 5
-            qx = 446
-            qy = 200
+            qx, qy = 446, 200
             rect(qx - 6, qy - 6, qsz * cell + 12, qsz * cell + 12, (255, 255, 255))
             for rr in range(qsz):
                 for cc in range(qsz):
                     if qm[rr][cc]:
-                        rect(qx + cc * cell, qy + rr * cell, cell, cell, (18, 22, 34))
-            text(fsmall, T("手机扫码直达", "Scan to open"), qx + (qsz * cell) // 2, qy + qsz * cell + 10, DIM, center=True)
+                        rect(qx + cc * cell, qy + rr * cell, cell, cell, P["INK"])
+            text(fsmall, T("手机扫码直达", "Scan to open"),
+                 qx + (qsz * cell) // 2, qy + qsz * cell + 10, P["DIM"], center=True)
         else:
             text(fmed, T("未检测到局域网连接", "No network detected"), 68, ay, (247, 118, 142))
-        text(fsmall, T("无需账号密码 · 传大文件建议按 Y 开启防休眠",
-                       "No password · Press Y for Awake on large files"), 64, 338, DIM)
+        if dual:
+            text(fsmall, T("下屏有大二维码 · 传大文件按 Y 防休眠",
+                           "Big QR on lower screen · Press Y for Awake"), 64, 338, P["DIM"])
+        else:
+            text(fsmall, T("无需账号密码 · 传大文件建议按 Y 开启防休眠",
+                           "No password · Press Y for Awake on large files"), 64, 338, P["DIM"])
 
         if msg and time.time() < msg_until:
-            box(44, 344, 552, 28, (47, 53, 73), BLUE, 1)
+            box(44, 344, 552, 28, (47, 53, 73), P["BLUE"], 1)
             text(fsmall, msg, 320, 348, (255, 205, 110), center=True)
 
-        # Bottom action buttons: [A] Start/Stop, [Y] Sleep Guard, [B] Exit
-        box(44, 386, 176, 52, GOLD, GOLD, 2)
+        box(44, 386, 176, 52, P["GOLD"], P["GOLD"], 2)
         text(fsmall, "[A] " + (T("停止服务", "Stop") if on else T("启动服务", "Start")),
-             132, 401, INK, center=True)
-        box(232, 386, 176, 52, (47, 53, 73), GOLD if ns else GREEN, 2)
+             132, 401, P["INK"], center=True)
+        box(232, 386, 176, 52, (47, 53, 73), P["GOLD"] if ns else P["GREEN"], 2)
         text(fsmall, "[Y] " + (T("关防休眠", "Awake OFF") if ns else T("开防休眠", "Awake ON")),
-             320, 401, GOLD if ns else GREEN, center=True)
-        box(420, 386, 176, 52, (47, 53, 73), BLUE, 2)
+             320, 401, P["GOLD"] if ns else P["GREEN"], center=True)
+        box(420, 386, 176, 52, (47, 53, 73), P["BLUE"], 2)
         text(fsmall, T("[B] 返回主菜单", "[B] Exit"), 508, 401, (224, 230, 255), center=True)
 
+    def draw_single(on, ns, addrs):
+        rect, box, text = _tools(renderer.renderer, (640, 480))
+        _card(rect, box, text, on, ns, addrs)
         renderer.present()
+
+    def draw_top(on, ns, addrs):
+        rect, box, text = _tools(renderers[0], (panel_w, panel_h), fs)
+        _card(rect, box, text, on, ns, addrs)
+        sdl2.SDL_RenderPresent(renderers[0])
+
+    def draw_bottom(on, ns, addrs):
+        # 下屏也按 640×480 逻辑坐标画，再按面板分辨率缩放：RG DS 原生 1:1，
+        # RG DS Plus 放大到 1024×768；同一份布局覆盖两块屏。
+        rect, box, text = _tools(renderers[1], (panel_w, panel_h), fs)
+        P = PAL
+        rect(0, 0, 640, 480, P["BG"])
+        for gy in range(0, 480, 16):
+            rect(0, gy, 640, 1, P["GRID"])
+        for gx in range(0, 640, 16):
+            rect(gx, 0, 1, 480, P["GRID"])
+        box(24, 20, 592, 440, P["CARD"], P["BORDER"], 2)
+
+        text(fbig, T("扫码连接", "Scan to connect"), 320, 28, P["GOLD"], center=True)
+        text(fsmall, T("手机 / 电脑与掌机连接同一 Wi-Fi",
+                       "Phone / PC must join the same Wi-Fi"), 320, 68, P["GRAY"], center=True)
+
+        if addrs:
+            url = "http://%s:8080/" % addrs[0]
+            qm = _qr_matrix(url)
+            cell = 9
+            qsz = len(qm)
+            qx = (640 - qsz * cell) // 2
+            qy = 92
+            rect(qx - 7, qy - 7, qsz * cell + 14, qsz * cell + 14, (255, 255, 255))
+            for rr in range(qsz):
+                for cc in range(qsz):
+                    if qm[rr][cc]:
+                        rect(qx + cc * cell, qy + rr * cell, cell, cell, P["INK"])
+            text(fmed, url, 320, qy + qsz * cell + 14, P["GREEN2"], center=True)
+            text(fsmall, "https://%s:8443/" % addrs[0], 320,
+                 qy + qsz * cell + 40, (250, 245, 200), center=True)
+        else:
+            box(60, 110, 520, 220, (51, 56, 77), (247, 118, 142), 2)
+            text(fmed, T("未检测到局域网连接", "No network detected"),
+                 320, 200, (247, 118, 142), center=True)
+            text(fsmall, T("连上 Wi-Fi 后再按 B 重进", "Connect Wi-Fi, then press B and re-open"),
+                 320, 250, P["GRAY"], center=True)
+
+        box(40, 374, 260, 36, (31, 77, 58) if on else (51, 56, 77),
+            (79, 214, 190) if on else P["BORDER"], 2)
+        text(fsmall, ("● " + T("服务运行中", "Server running")) if on
+             else ("○ " + T("服务未启动", "Server stopped")),
+             170, 382, P["GREEN"] if on else (169, 177, 214), center=True)
+        box(340, 374, 260, 36, (58, 46, 22) if ns else (40, 44, 62),
+            P["GOLD"] if ns else P["EDGE"], 2)
+        text(fsmall, T("防休眠 开", "Awake ON") if ns else T("防休眠 关", "Awake OFF"),
+             470, 382, P["GOLD"] if ns else P["DIM"], center=True)
+
+        text(fsmall, T("A 启动/停止   Y 防休眠   B 返回主菜单",
+                       "A Start/Stop   Y Awake   B Exit"), 320, 424, P["DIM"], center=True)
+        if msg and time.time() < msg_until:
+            box(60, 448, 520, 24, (47, 53, 73), P["BLUE"], 1)
+            text(fsmall, msg, 320, 452, (255, 205, 110), center=True)
+        sdl2.SDL_RenderPresent(renderers[1])
+
+    def draw_all():
+        on, ns, addrs = _state()
+        if dual:
+            draw_top(on, ns, addrs)
+            draw_bottom(on, ns, addrs)
+        else:
+            draw_single(on, ns, addrs)
 
     def toggle():
         nonlocal msg, msg_until
         on = running()
         msg = T("正在", "working:") + (T("停止", " stop") if on else T("启动", " start")) + T(" 服务…", " service...")
         msg_until = time.time() + 20
-        draw()                       # 先把提示画出来，别让界面像卡住
+        draw_all()                       # 先把提示画出来，别让界面像卡住
         control(not on)
         now_on = running()
         if now_on == on:
@@ -507,7 +626,7 @@ def main():
         st_ns = toggle_nosleep()
         msg = T("防休眠已开启（合盖不断连）", "Awake ON (lid-safe)") if st_ns else T("防休眠已关闭", "Awake OFF")
         msg_until = time.time() + 3
-        draw()
+        draw_all()
 
     try:
         while not done:
@@ -536,16 +655,37 @@ def main():
                     elif k == sdl2.SDLK_ESCAPE:
                         done = True
                     start_ts = time.time()
+                elif event.type == sdl2.SDL_MOUSEBUTTONDOWN:
+                    # RG DS 是触摸屏；上屏三个按钮的命中区和画出来的卡片一致。
+                    if event.button.windowID == top_wid:
+                        lx = int(event.button.x * 640.0 / view_w)
+                        ly = int(event.button.y * 480.0 / view_h)
+                        if 386 <= ly <= 438:
+                            if 44 <= lx <= 220:
+                                toggle()
+                            elif 232 <= lx <= 408:
+                                toggle_awake()
+                            elif 420 <= lx <= 596:
+                                done = True
+                    start_ts = time.time()
             now = time.time()
             if now - last_draw > 0.5:
-                draw(); last_draw = now
+                draw_all(); last_draw = now
             sdl2.SDL_Delay(40)
     finally:
         if joy:
             sdl2.SDL_JoystickClose(joy)
+        for r in renderers:
+            sdl2.SDL_DestroyRenderer(r)
+        for w in wins:
+            sdl2.SDL_DestroyWindow(w)
+        if renderer is not None:
+            sdl2.SDL_DestroyRenderer(renderer.renderer)
+        if win is not None:
+            sdl2.SDL_DestroyWindow(win.window)
         ttf.TTF_CloseFont(fbig); ttf.TTF_CloseFont(fmed); ttf.TTF_CloseFont(fsmall)
         ttf.TTF_Quit(); sdl2.SDL_Quit()
-        log("menu exited")
+        log("menu exited (dual=%s)" % dual)
     return 0
 
 

@@ -26,8 +26,11 @@ closing the page on a 3 GB file and opening it again offers to carry on.
 
 The Store's tile opens BananaFileManager's on-screen menu: service state, every
 address and a QR code to scan. **A** starts or stops the browser server, **Y**
-toggles the sleep guard, **B** exits; 30 s with no input exits back to the menu
-too. From a shell:
+toggles the sleep guard (popup when enabled, auto-off after 10 minutes without
+activity or transfers, like the web page), **B** exits. On dual-screen handhelds
+the bottom touch screen is a HUD: a clock while idle, live upload progress
+(name, percent, speed, ETA) while a browser transfers, with touch buttons to
+pause, resume from the breakpoint and cancel (tap twice). From a shell:
 
 ```sh
 sh launch.sh              # the on-device menu (starts/stops the server from it)

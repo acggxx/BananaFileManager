@@ -49,6 +49,7 @@ from http import HTTPStatus
 # ---------- 配置 ----------
 PORT = 8443
 HTTP_PORT = 8080  # 明文端口：局域网内比 HTTPS 快 30%~40%（省掉 TLS 加解密）
+HTTPS_ON = False  # 8443 真正监听后置 True（没有 openssl / 没有证书时为 False）
 # 证书、日志、pid 文件的位置。Store 的包把 BFM_DIR 指向 data/ 子目录（升级不动它），
 # 直接解包运行的副本则和以前一样放在脚本旁边。
 SELF_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -69,6 +70,195 @@ CHUNK_MAX = 16 * 1024 * 1024        # 单个分片上限（前端用 4MB）
 CHUNK_READ = 256 * 1024             # 分片写盘时的读块大小
 
 SESSIONS = {}  # token -> (user, last_seen)
+
+# ---------- 实时传输状态（掌机下屏 HUD 用）/ live transfer registry for the handheld HUD ----------
+# 浏览器把文件按 4MB 分片传到 /upchunk，这里记每个传输会话的进度、速度、是否在跑，
+# 下屏 HUD 轮询 /api/hud/status 画进度条；触摸「继续传输 / 取消传输」走
+# /api/hud/cmd 写一条控制命令，浏览器每 0.8 秒轮询 /upctl 取命令执行。
+XFER_LOCK = threading.RLock()
+XFER = {}                    # 目标 .part 的绝对路径 -> 会话 dict
+XFER_POLL = {"ts": 0.0}      # 浏览器最近一次 /upctl 轮询时间（判断浏览器是否还连着）
+XFER_DONE = {"t": 0.0}       # 最近一次传完（HUD 用来闪一下「传输完成」）
+HUD_CTL = {"id": 0, "act": "", "ts": 0.0, "ack": 0}
+HUD_CTL_TTL = 6.0
+
+
+class UploadCanceled(Exception):
+    """HUD 点了取消：分片读到一半就停，由 /upchunk 删掉 .part 并如实回报。"""
+
+
+def _xfer_clean(s, now):
+    pts = s.get("samples") or []
+    cut = now - 3.2
+    while len(pts) > 2 and pts[0][0] < cut:
+        pts.pop(0)
+    s["samples"] = pts
+
+
+def _xfer_track(s, have, now=None):
+    """更新会话进度：have 变多就记一个采样点（3 秒窗口算平均速度）。"""
+    now = time.time() if now is None else now
+    have = max(0, int(have))
+    if have < s.get("have", 0):
+        s["samples"] = [(now, have)]
+    elif have > s.get("have", 0) or not s.get("samples"):
+        s["samples"].append((now, have))
+    s["have"] = have
+    s["last_prog"] = now
+    s["updated"] = now
+    _xfer_clean(s, now)
+
+
+def _xfer_speed(s, now):
+    pts = [p for p in (s.get("samples") or []) if now - p[0] <= 3.2]
+    if len(pts) >= 2:
+        dt = pts[-1][0] - pts[0][0]
+        db = pts[-1][1] - pts[0][1]
+        if dt >= 0.2 and db > 0:
+            return db / dt
+    return 0.0
+
+
+def _xfer_new(root_key, rel_dir, dest, size, have):
+    now = time.time()
+    with XFER_LOCK:
+        s = XFER.get(dest)
+        if s is None:
+            s = {"dest": dest, "part": dest + ".part", "root": root_key,
+                 "dir": rel_dir or "", "name": os.path.basename(dest),
+                 "size": int(size), "have": int(have),
+                 "inflight": 0, "started": now, "updated": now, "last_prog": now,
+                 "samples": [(now, int(have))]}
+            XFER[dest] = s
+        else:
+            s["size"] = max(int(size), s.get("have", 0))
+            s["dir"] = rel_dir or ""
+            s["root"] = root_key
+            _xfer_track(s, have, now)
+        return s
+
+
+def _xfer_drop(s):
+    try:
+        os.remove(s.get("part", ""))
+    except OSError:
+        pass
+
+
+def _xfer_finish(dest):
+    with XFER_LOCK:
+        s = XFER.pop(dest, None)
+        if s:
+            XFER_DONE.update({"t": time.time(), "name": s.get("name", os.path.basename(dest)),
+                              "size": s.get("size", 0)})
+
+
+def _hud_ctl_set(act):
+    with XFER_LOCK:
+        HUD_CTL["id"] += 1
+        HUD_CTL["act"] = act
+        HUD_CTL["ts"] = time.time()
+        HUD_CTL["ack"] = 0
+
+
+def _hud_ctl_pending(now=None):
+    now = time.time() if now is None else now
+    with XFER_LOCK:
+        if (HUD_CTL["act"] and HUD_CTL["ack"] < HUD_CTL["id"]
+                and now - HUD_CTL["ts"] < HUD_CTL_TTL):
+            return HUD_CTL["act"], HUD_CTL["id"]
+    return "", 0
+
+
+def _xfer_state(s, now):
+    """在传（有分片请求且最近有进度）还是已暂停/断线（断点缓存还在）。"""
+    if s.get("inflight", 0) > 0 and now - s.get("last_prog", 0) < 12.0:
+        return "run"
+    if now - s.get("last_prog", 0) < 2.0:
+        return "run"
+    return "paused"
+
+
+def hud_status():
+    now = time.time()
+    with XFER_LOCK:
+        # 清掉已经被删/已经传完的僵尸会话（没在传输中的）
+        for dest, s in list(XFER.items()):
+            if s.get("inflight", 0) <= 0 and not os.path.exists(s.get("part", "")):
+                XFER.pop(dest, None)
+        items = []
+        for s in XFER.values():
+            stt = _xfer_state(s, now)
+            spd = _xfer_speed(s, now) if stt == "run" else 0.0
+            items.append((s, stt, spd))
+        runs = [x for x in items if x[1] == "run"]
+        paused = [x for x in items if x[1] == "paused"]
+        pick = None
+        if runs:
+            pick = max(runs, key=lambda x: x[0].get("last_prog", 0))
+        elif paused:
+            pick = max(paused, key=lambda x: x[0].get("last_prog", 0))
+        done = None
+        if now - XFER_DONE.get("t", 0.0) < 5.0:
+            done = {"name": XFER_DONE.get("name", ""), "size": XFER_DONE.get("size", 0),
+                    "age": round(now - XFER_DONE.get("t", now), 2)}
+        out = {"ok": True, "ts": now, "state": "idle", "name": "", "dir": "",
+               "size": 0, "have": 0, "pct": 0.0, "speed": 0.0, "eta": None,
+               "runs": len(runs), "paused": len(paused),
+               "browser": now - XFER_POLL["ts"] < 4.0, "done": done}
+        if pick:
+            s, stt, spd = pick
+            size = max(1, int(s.get("size", 0)))
+            have = max(0, min(int(s.get("have", 0)), size))
+            out.update({"state": stt, "name": s.get("name", ""), "dir": s.get("dir", ""),
+                        "size": size, "have": have, "pct": round(have * 100.0 / size, 1),
+                        "speed": round(spd, 1),
+                        "eta": round((size - have) / spd, 1)
+                        if spd > 1 and have < size else None})
+        return out
+
+
+def hud_control(act):
+    """掌机 HUD 的触摸操作：pause / resume / cancel。返回 {ok, queued|done, reason}。"""
+    now = time.time()
+    with XFER_LOCK:
+        if act not in ("pause", "resume", "cancel"):
+            return {"ok": False, "reason": "bad"}
+        if not XFER:
+            return {"ok": False, "reason": "idle"}
+        states = {d: _xfer_state(s, now) for d, s in XFER.items()}
+        if act == "cancel":
+            # 没在传（暂停/断线）的直接把 .part 清掉，不等浏览器
+            for dest in list(XFER):
+                s = XFER[dest]
+                if s.get("inflight", 0) <= 0:
+                    _xfer_drop(s)
+                    XFER.pop(dest, None)
+            if now - XFER_POLL["ts"] <= 4.0:
+                # 浏览器还在线：只下发取消命令，让它自己中止 XHR、清队列、删断点；
+                # 服务端不去掐断在途分片，免得浏览器只看到「网络错误」而继续重试。
+                if not XFER:
+                    XFER_DONE["t"] = 0.0
+                _hud_ctl_set("cancel")
+                return {"ok": True, "queued": True}
+            if not XFER:
+                XFER_DONE["t"] = 0.0
+                return {"ok": True, "done": True}
+            # 浏览器不在线：在途分片由 _on_read 直接中断（见 upchunk 里的取消检查）
+            _hud_ctl_set("cancel")
+            return {"ok": True, "queued": True}
+        if act == "resume":
+            if not any(v == "paused" for v in states.values()):
+                return {"ok": False, "reason": "running"}
+            if now - XFER_POLL["ts"] > 4.0:
+                return {"ok": False, "reason": "no_browser"}
+            _hud_ctl_set("resume")
+            return {"ok": True, "queued": True}
+        if not any(v == "run" for v in states.values()):
+            return {"ok": False, "reason": "paused"}
+        _hud_ctl_set("pause")
+        return {"ok": True, "queued": True}
+
 
 # ---------- 界面语言 / interface language ----------
 # 默认跟系统走：BananaOS 把语言写在 /data/banana/settings.conf（language=zh-cn / en-us），
@@ -269,20 +459,28 @@ def up_begin(dest_dir, name, size, mode="replace", resume=False):
     return name, 0
 
 
-def up_chunk(part, fp, length, off):
-    """把这一片追加到 .part。返回实际写入后的字节数。"""
+def up_chunk(part, fp, length, off, on_progress=None):
+    """把这一片追加到 .part。返回实际写入后的字节数。
+
+    on_progress(have, got) 每读到一块就回调一次（HUD 实时进度/速度）；
+    返回 False 时抛 UploadCanceled（掌机 HUD 点了取消）。
+    """
     if _part_size(part) != off:
         return _part_size(part), False
     got = 0
+    reader = getattr(fp, "read1", None) or fp.read
     with open(part, "ab") as f:
         remain = length
         while remain > 0:
-            d = fp.read(min(CHUNK_READ, remain))
+            d = reader(min(CHUNK_READ, remain))
             if not d:
                 break
             f.write(d)
             got += len(d)
             remain -= len(d)
+            if on_progress is not None and on_progress(off + got, got) is False:
+                f.flush()
+                raise UploadCanceled()
         f.flush()
     return off + got, got == length
 
@@ -580,6 +778,10 @@ def check_auth(handler):
     """返回 True 表示已登录。Cookie 或 Basic Auth 都接受。"""
     if not USER and not PASSWORD:
         return True  # 未设置账号密码 -> 免登录
+    # 本机掌机菜单（下屏 HUD）走 127.0.0.1 调状态/控制接口：免登录（远程访问仍要认证）
+    if (getattr(handler, "client_address", ("", 0))[0] in ("127.0.0.1", "::1")
+            and getattr(handler, "path", "").startswith("/api/hud/")):
+        return True
     cookie = handler.headers.get("Cookie", "")
     for part in cookie.split(";"):
         part = part.strip()
@@ -1481,7 +1683,7 @@ function doCancelAll(){
  setTimeout(function(){
   let jobs=[];
   ls.forEach(function(t){t.files.forEach(function(x){
-   if((x.got||0)>0)jobs.push(rsDropFile(t,x))})});
+   jobs.push(rsDropFile(t,x))})});
   Promise.all(jobs).then(function(){
    st('已取消上传，断点缓存清掉了');setTimeout(refresh,400)})},600)}
 function sendChunk(url,blob,onProg){
@@ -1492,7 +1694,8 @@ function sendChunk(url,blob,onProg){
   xhr.onload=function(){CURX=null;
    let j={};try{j=JSON.parse(xhr.responseText)}catch(e){}
    res({status:xhr.status,ok:!!(j&&j.ok),error:(j&&j.error)||('HTTP '+xhr.status),
-        have:(j&&typeof j.have==='number')?j.have:-1,done:!!(j&&j.done)})};
+        have:(j&&typeof j.have==='number')?j.have:-1,done:!!(j&&j.done),
+        canceled:!!(j&&j.canceled)})};
   xhr.onerror=function(){CURX=null;res({status:0,ok:false,error:'网络中断',have:-1})};
   xhr.onabort=function(){CURX=null;res({status:0,ok:false,error:'已暂停',aborted:true,have:-1})};
   xhr.send(blob)})}
@@ -1517,6 +1720,7 @@ function upFile(x,t,ctx,mode){
                f.slice(off,end),function(loaded){ctx.chunkAt(off,loaded)})
       .then(function(r){
        if(r.aborted||t.state!=='run'){res({ok:false,error:'已暂停',aborted:true});return}
+       if(r.canceled){t.state='cancel';res({ok:false,error:r.error||'Canceled',canceled:true});return}
        if(!r.ok){
         tries++;
         if(tries>5){res({ok:false,error:r.error});return}
@@ -1591,6 +1795,7 @@ function runTask(t){
     }
     let r=await upFile(x,t,ctx,mode);
     if(t.state!=='run')break;
+    if(r&&r.canceled){doCancelAll();return}
     if(r.ok){if(r.name&&snaps[x.sub])snaps[x.sub].add(r.name)}
     else{t.fail.push(x.name);if(SUM)SUM.fail++;ctx.loaded=0;
      upUI({title:'上传出错：'+r.error,pct:t.total?taskBytes(t)/t.total*100:0});
@@ -1613,6 +1818,25 @@ function cp(e){let t=e.textContent;if(navigator.clipboard)navigator.clipboard.wr
  try{document.execCommand('copy')}catch(x){}document.body.removeChild(ta);e.style.background='#d4f5d4';
  setTimeout(()=>e.style.background='',800)}
 function st(t){document.getElementById('st').textContent=t}
+/* ---------- handheld HUD remote control: pause / resume / cancel (touch on the lower screen) ---------- */
+let HUDCTL=0;
+function hudPoll(){
+ fetch('/upctl?root='+encodeURIComponent(R)+'&p='+encodeURIComponent(P)+'&ack='+HUDCTL)
+  .then(function(r){return r.json()}).then(function(j){
+   if(!j||!j.ok||!j.cmd||!j.id||j.id<=HUDCTL)return;
+   HUDCTL=j.id;
+   if(j.cmd==='pause'){if(RUN)pauseUpload()}
+   else if(j.cmd==='resume'){
+    if(Q.some(function(t){return t.state==='pause'}))resumeAll();
+    else if(PEND.length)rsRender();
+   }else if(j.cmd==='cancel'){
+    if(RUN||Q.length)doCancelAll();
+    else if(PEND.length)rsNoAll();
+   }
+   fetch('/upctl?root='+encodeURIComponent(R)+'&p='+encodeURIComponent(P)+'&ack='+HUDCTL).catch(function(){});
+  }).catch(function(){});
+}
+setInterval(function(){if(RUN||Q.length||PEND.length)hudPoll()},800);
 function del_(p){if(!confirm('确定删除 '+decodeURIComponent(p)+' ?'))return;
  fetch('/del?root='+encodeURIComponent(R)+'&p='+encodeURIComponent(p)).then(r=>r.json())
   .then(j=>{st(j.ok?'已删除':j.error);if(j.ok)setTimeout(refresh,300)})}
@@ -2772,7 +2996,7 @@ function doCancelAll(){
  setTimeout(function(){
   let jobs=[];
   ls.forEach(function(t){t.files.forEach(function(x){
-   if((x.got||0)>0)jobs.push(rsDropFile(t,x))})});
+   jobs.push(rsDropFile(t,x))})});
   Promise.all(jobs).then(function(){
    st('Upload cancelled, resume cache cleared');setTimeout(refresh,400)})},600)}
 function sendChunk(url,blob,onProg){
@@ -2783,7 +3007,8 @@ function sendChunk(url,blob,onProg){
   xhr.onload=function(){CURX=null;
    let j={};try{j=JSON.parse(xhr.responseText)}catch(e){}
    res({status:xhr.status,ok:!!(j&&j.ok),error:(j&&j.error)||('HTTP '+xhr.status),
-        have:(j&&typeof j.have==='number')?j.have:-1,done:!!(j&&j.done)})};
+        have:(j&&typeof j.have==='number')?j.have:-1,done:!!(j&&j.done),
+        canceled:!!(j&&j.canceled)})};
   xhr.onerror=function(){CURX=null;res({status:0,ok:false,error:'network dropped',have:-1})};
   xhr.onabort=function(){CURX=null;res({status:0,ok:false,error:'Paused',aborted:true,have:-1})};
   xhr.send(blob)})}
@@ -2808,6 +3033,7 @@ function upFile(x,t,ctx,mode){
                f.slice(off,end),function(loaded){ctx.chunkAt(off,loaded)})
       .then(function(r){
        if(r.aborted||t.state!=='run'){res({ok:false,error:'Paused',aborted:true});return}
+       if(r.canceled){t.state='cancel';res({ok:false,error:r.error||'Canceled',canceled:true});return}
        if(!r.ok){
         tries++;
         if(tries>5){res({ok:false,error:r.error});return}
@@ -2882,6 +3108,7 @@ function runTask(t){
     }
     let r=await upFile(x,t,ctx,mode);
     if(t.state!=='run')break;
+    if(r&&r.canceled){doCancelAll();return}
     if(r.ok){if(r.name&&snaps[x.sub])snaps[x.sub].add(r.name)}
     else{t.fail.push(x.name);if(SUM)SUM.fail++;ctx.loaded=0;
      upUI({title:'Upload error: '+r.error,pct:t.total?taskBytes(t)/t.total*100:0});
@@ -2904,6 +3131,25 @@ function cp(e){let t=e.textContent;if(navigator.clipboard)navigator.clipboard.wr
  try{document.execCommand('copy')}catch(x){}document.body.removeChild(ta);e.style.background='#d4f5d4';
  setTimeout(()=>e.style.background='',800)}
 function st(t){document.getElementById('st').textContent=t}
+/* ---------- handheld HUD remote control: pause / resume / cancel (touch on the lower screen) ---------- */
+let HUDCTL=0;
+function hudPoll(){
+ fetch('/upctl?root='+encodeURIComponent(R)+'&p='+encodeURIComponent(P)+'&ack='+HUDCTL)
+  .then(function(r){return r.json()}).then(function(j){
+   if(!j||!j.ok||!j.cmd||!j.id||j.id<=HUDCTL)return;
+   HUDCTL=j.id;
+   if(j.cmd==='pause'){if(RUN)pauseUpload()}
+   else if(j.cmd==='resume'){
+    if(Q.some(function(t){return t.state==='pause'}))resumeAll();
+    else if(PEND.length)rsRender();
+   }else if(j.cmd==='cancel'){
+    if(RUN||Q.length)doCancelAll();
+    else if(PEND.length)rsNoAll();
+   }
+   fetch('/upctl?root='+encodeURIComponent(R)+'&p='+encodeURIComponent(P)+'&ack='+HUDCTL).catch(function(){});
+  }).catch(function(){});
+}
+setInterval(function(){if(RUN||Q.length||PEND.length)hudPoll()},800);
 function del_(p){if(!confirm('Delete '+decodeURIComponent(p)+' ?'))return;
  fetch('/del?root='+encodeURIComponent(R)+'&p='+encodeURIComponent(p)).then(r=>r.json())
   .then(j=>{st(j.ok?'Deleted':j.error);if(j.ok)setTimeout(refresh,300)})}
@@ -3270,23 +3516,30 @@ def render_index(root_key, rel, entries, msg="", app=False):
 
     msg_html = ('<div class="msg">%s</div>' % html.escape(msg)) if msg else ""
     addrs = local_addresses()
-    addr_html = "".join(
-        '<span class="addr" title="%s" onclick="cp(this)">http://%s:%d/</span>'
-        '<span class="addr" title="%s" onclick="cp(this)">https://%s:%d/</span>'
-        % (T("点击复制 · 明文更快", "Click to copy · plain HTTP is faster"), a, HTTP_PORT,
-           T("点击复制 · 加密", "Click to copy · encrypted"), a, PORT)
-        for a in addrs) or ("<span class='hint'>%s</span>"
-                            % T("(未检测到网络)", "(no network detected)"))
+    addr_parts = []
+    for a in addrs:
+        addr_parts.append(
+            '<span class="addr" title="%s" onclick="cp(this)">http://%s:%d/</span>'
+            % (T("点击复制 · 明文更快", "Click to copy · plain HTTP is faster"), a, HTTP_PORT))
+        if HTTPS_ON:                 # 没有证书时 8443 根本没开，别列个连不上的地址
+            addr_parts.append(
+                '<span class="addr" title="%s" onclick="cp(this)">https://%s:%d/</span>'
+                % (T("点击复制 · 加密", "Click to copy · encrypted"), a, PORT))
+    addr_html = "".join(addr_parts) or ("<span class='hint'>%s</span>"
+                                        % T("(未检测到网络)", "(no network detected)"))
+    share_tip = (T("<b>http://</b> 那个更快（省掉证书加密开销）；<b>https://</b> 首次访问要过"
+                   "证书提示 → 高级 → 继续访问。",
+                   "The <b>http://</b> one is faster (no TLS overhead); the first "
+                   "<b>https://</b> visit shows a certificate warning → Advanced → Proceed.")
+                 if HTTPS_ON
+                 else T("明文 HTTP 端口（省掉证书加密开销），点地址即复制。",
+                        "Plain HTTP port (no TLS overhead); click an address to copy it."))
     share_html = ('<div class="share"><b>📡 %s</b>%s<br>%s'
                   '<div class="hint">%s</div></div>'
                   % (T("分享地址", "Share address"),
                      T("（点地址即复制，发给别人即可访问）",
                        " (click to copy; send it to anyone to let them in)"),
-                     addr_html,
-                     T("<b>http://</b> 那个更快（省掉证书加密开销）；<b>https://</b> 首次访问要过"
-                       "证书提示 → 高级 → 继续访问。",
-                       "The <b>http://</b> one is faster (no TLS overhead); the first "
-                       "<b>https://</b> visit shows a certificate warning → Advanced → Proceed.")))
+                     addr_html, share_tip))
 
     en = cur_lang() == "en"
     # 右上角的语言切换：带 ?lang= 并把 bfm_lang 写进 cookie，之后的请求都跟着
@@ -3372,6 +3625,22 @@ class Handler(http.server.BaseHTTPRequestHandler):
         q = self._begin()
         root_key = (q.get("root") or ["card1"])[0]
         rel = (q.get("p") or [""])[0]
+
+        if u.path == "/api/hud/cmd":
+            # 掌机下屏 HUD 的触摸操作：{"act":"pause|resume|cancel"}
+            act = (q.get("act") or [""])[0]
+            try:
+                n = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                n = 0
+            if n > 0:
+                try:
+                    body = json.loads(self.rfile.read(min(n, 4096)).decode("utf-8"))
+                    if isinstance(body, dict) and body.get("act"):
+                        act = str(body.get("act"))
+                except Exception:
+                    pass
+            return self._json(hud_control(act))
 
         if u.path == "/dlzip":
             # 批量下载：页面按选中的每一项发一个 p=（一串路径塞进 URL 会太长），
@@ -3468,6 +3737,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 name, have = up_begin(p, name, size, mode, resume)
             except OSError as e:
                 return self._json({"ok": False, "error": T("无法写入：%s", "cannot write: %s") % e}, 500)
+            dest = os.path.join(p, name)
+            if have < size:
+                _xfer_new(root_key, rel, dest, size, have)
+            else:
+                with XFER_LOCK:
+                    XFER.pop(dest, None)
             return self._json({"ok": True, "name": name, "have": have, "size": size})
 
         if u.path == "/upchunk":
@@ -3486,11 +3761,41 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self._json({"ok": False, "error": T("分片参数无效", "invalid chunk parameters")}, 400)
             part = os.path.join(p, name + ".part")
             dest = os.path.join(p, name)
+            s = _xfer_new(root_key, rel, dest, size, min(off, size))
+            with XFER_LOCK:
+                s["inflight"] = s.get("inflight", 0) + 1
+                s["last_prog"] = time.time()
+                s["size"] = int(size)
+
+            def _on_read(have_b, _got):
+                now_r = time.time()
+                with XFER_LOCK:
+                    _xfer_track(s, have_b, now_r)
+                    if (HUD_CTL["act"] == "cancel" and HUD_CTL["ack"] < HUD_CTL["id"]
+                            and now_r - HUD_CTL["ts"] < HUD_CTL_TTL
+                            and now_r - XFER_POLL["ts"] > 4.0):
+                        return False
+                return True
+
             try:
-                have, full = up_chunk(part, self.rfile, length, off)
+                have, full = up_chunk(part, self.rfile, length, off, _on_read)
+            except UploadCanceled:
+                with XFER_LOCK:
+                    s["inflight"] = max(0, s.get("inflight", 1) - 1)
+                    _xfer_drop(s)
+                    XFER.pop(dest, None)
+                    HUD_CTL["ack"] = HUD_CTL["id"]     # 服务端已执行，别让浏览器再取消下一个任务
+                self.close_connection = True
+                return self._json({"ok": False, "canceled": True, "have": off,
+                                   "error": T("已取消", "Canceled")})
             except OSError as e:
+                with XFER_LOCK:
+                    s["inflight"] = max(0, s.get("inflight", 1) - 1)
                 self.close_connection = True
                 return self._json({"ok": False, "error": T("写入失败：%s", "write failed: %s") % e}, 500)
+            with XFER_LOCK:
+                s["inflight"] = max(0, s.get("inflight", 1) - 1)
+                _xfer_track(s, have)
             if not full:
                 # 内容没读满：可能是客户端断开，也可能偏移对不上。如实回报 have
                 self.close_connection = True
@@ -3499,7 +3804,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 try:
                     os.replace(part, dest)
                 except OSError as e:
+                    with XFER_LOCK:
+                        XFER.pop(dest, None)
                     return self._json({"ok": False, "error": T("收尾失败：%s", "finalize failed: %s") % e}, 500)
+                _xfer_finish(dest)
                 return self._json({"ok": True, "have": have, "done": True})
             return self._json({"ok": True, "have": have, "done": False})
 
@@ -3524,6 +3832,28 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_header("Set-Cookie", "session=; Max-Age=0; Path=/")
             self.end_headers()
             return
+
+        if u.path == "/upctl":
+            # 网页上传脚本每 0.8s 来取一次掌机 HUD 下的操作（暂停 / 继续 / 取消）
+            ack = (q.get("ack") or [""])[0]
+            now = time.time()
+            cmd, cid = "", 0
+            with XFER_LOCK:
+                XFER_POLL["ts"] = now
+                if ack:
+                    try:
+                        if int(ack) >= HUD_CTL["id"]:
+                            HUD_CTL["ack"] = int(ack)
+                    except ValueError:
+                        pass
+                if (HUD_CTL["act"] and HUD_CTL["ack"] < HUD_CTL["id"]
+                        and now - HUD_CTL["ts"] < HUD_CTL_TTL):
+                    cmd, cid = HUD_CTL["act"], HUD_CTL["id"]
+            return self._json({"ok": True, "cmd": cmd, "id": cid})
+
+        if u.path == "/api/hud/status":
+            # 掌机下屏 HUD 轮询：当前传输进度 / 速度 / 是否连接着浏览器
+            return self._json(hud_status())
 
         if u.path == "/search":
             # 文件名搜索：递归扫当前目录（勾「整张卡」时 p 传空）
@@ -3632,6 +3962,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     os.remove(part)
             except OSError as e:
                 return self._json({"ok": False, "error": str(e)}, 500)
+            with XFER_LOCK:
+                XFER.pop(os.path.join(p, name), None)
             return self._json({"ok": True, "removed": removed})
 
         if u.path == "/dl":
@@ -3744,6 +4076,28 @@ def make_certificate():
     """
     if os.path.exists(CERT) and os.path.exists(KEY):
         return True
+    # 老安装（/data/BananaFileManager）升级到 Store 包时状态目录搬到了 data/，
+    # 把已有的证书带过来，否则没有 openssl 的机器会丢掉 8443。
+    legacy = "/data/BananaFileManager/cert"
+    try:
+        if os.path.abspath(legacy) != os.path.abspath(CERT_DIR):
+            lc, lk = os.path.join(legacy, "cert.pem"), os.path.join(legacy, "key.pem")
+            if os.path.exists(lc) and os.path.exists(lk):
+                os.makedirs(CERT_DIR, exist_ok=True)
+                shutil.copy2(lc, CERT)
+                shutil.copy2(lk, KEY)
+                print(T("[cert] 沿用旧安装的证书: %s",
+                        "[cert] reused the certificate from the older install: %s")
+                      % legacy, flush=True)
+    except Exception:
+        traceback.print_exc()
+        for p in (CERT, KEY):
+            try:
+                os.remove(p)
+            except OSError:
+                pass
+    if os.path.exists(CERT) and os.path.exists(KEY):
+        return True
     openssl = shutil.which("openssl")
     if not openssl:
         return False
@@ -3775,6 +4129,7 @@ def make_certificate():
 
 
 def serve_forever_once():
+    global HTTPS_ON
     # 先起明文端口：它一定可用，而且更快
     plain = http.server.ThreadingHTTPServer(("0.0.0.0", HTTP_PORT), Handler)
     plain.daemon_threads = True
@@ -3792,6 +4147,7 @@ def serve_forever_once():
     else:
         print(T("[warn] 没有证书：只监听 http://<IP>:%d/",
               "[warn] no certificate: only http://<ip>:%d/ is listening") % HTTP_PORT, flush=True)
+    HTTPS_ON = bool(https)
     if https:
         # 掌机 CPU 弱，TLS 加解密会白吃掉三成带宽，所以两个端口都留着
         threading.Thread(target=https.serve_forever, daemon=True).start()

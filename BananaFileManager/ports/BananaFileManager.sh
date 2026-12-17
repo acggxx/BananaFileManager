@@ -1,8 +1,8 @@
 #!/bin/sh
-# Ports 入口：BananaFileManager 文件管理（SDL2 菜单）。A 启动/停止，B 退出；30 秒无操作自动退出。
+# Ports 入口：BananaFileManager 文件管理（SDL2 菜单）。A 启动/停止，Y 防休眠（10 分钟空闲自动关），B 退出。
 # 1.8：sdl2 先用包内自带的 libs（没装 PortMaster 也能起菜单）；菜单起不来就直接把服务拉起来，并写日志。
-# Ports entry: BananaFileManager with the SDL2 menu. A starts/stops the server, B exits;
-# the menu auto-exits after 30 s of no input. If the menu cannot start at all, the server
+# Ports entry: BananaFileManager with the SDL2 menu. A starts/stops the server, Y toggles the
+# sleep guard (off after 10 min idle), B exits. If the menu cannot start at all, the server
 # is started directly and everything lands in launcher.log / menu.log.
 
 D=${BFM_DIR:-/data/BananaFileManager}

@@ -1,7 +1,8 @@
 #!/bin/sh
 # BananaFileManager, as the Store's tile runs it: the handheld's own SDL2 menu
-# (service state, every address with a QR code; A starts/stops the browser
-# server, Y toggles the sleep guard, B exits; 30 s with no input exits too).
+# (service state, addresses + QR; A starts/stops the browser server, Y toggles
+# the sleep guard — 10 min idle auto-off like the web page — B exits; the bottom
+# touch screen is a HUD: clock / live transfer progress / pause-resume-cancel).
 # What changes (certificate, logs, pid, cache) stays in data/, kept by updates.
 # If the menu cannot start at all, the server is started directly and the log
 # says why, so the web page still works.

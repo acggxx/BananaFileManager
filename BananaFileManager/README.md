@@ -118,7 +118,11 @@ https://<掌机IP>:8443/    ← 加密；首次会报「证书不安全」→ �
 **扫码直达二维码**（手机扫一下就能打开网页）。
 
 - **A 键**：启动 / 停止服务　**Y 键**：开 / 关主机端防休眠　**B 键**：退出
-- 30 秒无操作自动退出；菜单退出后服务继续在后台跑
+- 防休眠跟网页版一致：开启时弹窗提醒，10 分钟无操作或传输自动关闭（传输中会续期），
+  服务停止 / 退出菜单时自动释放；菜单不再自动退出
+- **RG DS / RG DS Plus 双屏**：上屏显示状态、地址、二维码与操作按钮；下屏是触摸 **HUD**——
+  空闲显示时钟，浏览器上传时实时显示文件名、百分比、进度条、已传 / 总大小、速度与剩余时间，
+  触摸「暂停传输 / 继续传输 / 取消传输（点两下确认）」直接控制浏览器里的上传
 - 菜单语言跟系统语言（找不到中文字体时自动英文）
 
 ### 安全说明
@@ -234,9 +238,17 @@ party — the script only talks to the browser that opened it.
 With the installer's Ports entry, **Ports → BananaFileManager** shows a small
 full-screen menu: the server state, every IP address and a **QR code** for the
 main HTTP URL. A toggles the server, Y toggles the host-side sleep guard, B
-exits; 30 s of no input closes it. The server keeps running after the menu
-exits, so you are back in the launcher immediately. The menu follows the system
-language as well.
+exits; the menu no longer auto-exits. The sleep guard follows the web version:
+a popup when enabled, auto-off after 10 minutes without activity or transfers
+(transfers keep it alive), released when the server stops or the menu exits.
+The server keeps running after the menu exits, so you are back in the launcher
+immediately. The menu follows the system language as well.
+
+On dual-screen handhelds (RG DS / RG DS Plus) the top screen shows status,
+addresses, QR code and buttons, while the bottom touch screen is a **HUD**: a
+clock while idle, live upload progress (name, percent, bar, transferred/total,
+speed, ETA) while a browser uploads, with touch buttons to pause, resume from
+the breakpoint or cancel the transfer (tap twice to confirm).
 
 ### Security
 

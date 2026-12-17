@@ -75,7 +75,7 @@ remembered per browser.
 **方式一：一键脚本（推荐）**
 
 ```sh
-tar xzf BananaFileManager-2.2.tar.gz -C /data
+tar xzf BananaFileManager-2.3.tar.gz -C /data
 sh /data/BananaFileManager/install.sh
 ```
 
@@ -148,6 +148,7 @@ https://<掌机IP>:8443/    ← 加密；首次会报「证书不安全」→ �
 
 ### 更新记录
 
+- **2.3** — RG DS / RG DS Plus 双屏：上屏状态 / 地址 / 二维码 / 按键，下屏触摸 **HUD**（空闲时钟、实时上传进度 / 速度 / 剩余时间、传输完成卡片；触摸暂停 / 继续断点续传 / 取消两下确认）；防休眠对齐网页版（30 秒退出取消，10 分钟无操作或传输自动关，开启时上屏弹窗）；弹窗 / toast 不再上下屏重复；旧安装证书自动迁移，没有证书时只显示实际监听的 8080
 - **2.2** — 中英文合并成一个包：界面默认跟系统语言（`settings.conf` 的 `language=`），网页右上角 🌐 随时切（cookie `bfm_lang`），`BFM_LANG=zh|en` 可强制；掌机菜单显示二维码 + **Y 键防休眠**；网页加「🎮 智能传游戏」，ROM 按后缀自动归进 `roms/<机种>/`
 - **2.1.1** — 排序（名称 / 大小 / 修改时间，记在本机）、多选批量（一次 ZIP / 复制 / 移动 / 删除）
 - **2.1** — 触屏界面：窄于 760 px 换卡片列表、底部固定操作条、搜索结果也是卡片
@@ -191,7 +192,7 @@ https://<掌机IP>:8443/    ← 加密；首次会报「证书不安全」→ �
 **One-shot script** (recommended). Copy the folder to the device and run:
 
 ```sh
-tar xzf BananaFileManager-2.2.tar.gz -C /data
+tar xzf BananaFileManager-2.3.tar.gz -C /data
 sh /data/BananaFileManager/install.sh
 ```
 
@@ -207,7 +208,7 @@ sh stop.sh
 python3 BananaFileManager.py     # or run it in the foreground
 ```
 
-**Drop-in folder** — `python3 tools/make-local-package.py 2.2` builds a zip whose
+**Drop-in folder** — `python3 tools/make-local-package.py 2.3` builds a zip whose
 `BananaFileManager/` folder (with `libs/`, `fonts/`, the certificate and the
 Ports entry) just goes under `/data`; then `sh start.sh`. Nothing to install.
 
@@ -292,6 +293,7 @@ Joining the 5 GHz SSID is the only real speed-up (~+25–80%).
 
 ### Changelog
 
+- **2.3** — RG DS / RG DS Plus dual screens: top shows status / addresses / QR / buttons; the lower touch screen is a **HUD** (idle clock, live upload progress / speed / ETA, done card; tap to pause, resume from the breakpoint or cancel with a two-tap confirm). Sleep guard now matches the web page: no 30 s auto-exit, 10 min idle / no-transfer auto-off, popup notice on the top screen only; toasts show on the bottom screen only. Certificates are migrated from the old install; without a certificate only the actually listening 8080 is shown
 - **2.2** — one package for both languages (system language by default, 🌐 switch per browser, `BFM_LANG` override); QR code + Y sleep guard in the handheld menu; Smart ROM upload in the page
 - **2.1.1** — sort by name / size / modified (folders on top, remembered), and tick rows for one ZIP, one copy, one move or one delete
 - **2.1** — touch UI: card list below 760 px, fixed bottom bars, horizontal crumbs; search results also become cards

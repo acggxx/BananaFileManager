@@ -1,4 +1,4 @@
-BananaFileManager 2.2 —— 直接放根目录版（中英双语）
+BananaFileManager 2.3 —— 直接放根目录版（中英双语）
 =====================================================
 
 这个压缩包解压后原样放进掌机存储卡的数据分区根目录（就是能看到 roms/ 目录的那一层，
@@ -38,6 +38,19 @@ Open http://<handheld-ip>:8080/ on any phone or computer on the same Wi-Fi
 certificate once). No login by default. The UI follows the system language;
 the 🌐 button in the page header switches Chinese / English at any time.
 In the menu: A = start/stop the server, Y = sleep guard on/off, B = exit.
+
+2.3 新增：RG DS / RG DS Plus 双屏 HUD + 防休眠对齐网页版
+-----------------------------------------------------------
+  * 双屏掌机：上屏显示状态、地址、二维码与按键说明；下屏是触摸 HUD——
+    空闲显示时钟，上传时实时显示文件名 / 百分比 / 进度条 / 已传与总大小 /
+    速度 / 剩余时间，传输完成显示卡片；触摸「暂停传输 / 继续传输」可在
+    断点接着传，触摸「取消传输」需点两下确认并清理 .part。
+  * 防休眠：跟网页版一致，Y 开启时弹窗提醒，10 分钟无操作或传输自动关闭
+    （传输中会自动续期），停服务 / 退出菜单自动释放；菜单不再 30 秒自动退出。
+  * 弹窗不重复：防休眠提醒只在上屏，小提示（toast）只在下屏。
+  * 证书迁移：从旧安装升级到 Store 包时沿用 /data/BananaFileManager/cert
+    的证书；没有证书 / 没有 openssl 时菜单与网页只显示实际监听的 8080。
+  * 上传进度 / 暂停 / 继续 / 取消新增 HUD 触摸控制通道（/api/hud/*、/upctl）。
 
 2.2 新增：中英文合并
 -------------------

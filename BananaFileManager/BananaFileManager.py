@@ -1659,7 +1659,8 @@ small{color:#888}
 .share b{color:#1a4d80}.share .addr{display:inline-block;background:#fff;border:1px solid #ccd2da;border-radius:5px;
  padding:4px 9px;margin:4px 6px 0 0;font-family:monospace;color:#0b4f8a;cursor:pointer;user-select:all}
 .share .addr:hover{background:#f0f7ff}.share .hint{color:#557;font-size:12px;margin-top:6px}
-#upbox{position:fixed;right:18px;bottom:18px;width:320px;background:#fff;border:1px solid #d6dde5;
+#upbox{position:fixed;right:18px;bottom:18px;width:360px;max-width:calc(100vw - 24px);
+ max-height:calc(100vh - 36px);overflow:auto;background:#fff;border:1px solid #d6dde5;
  border-radius:10px;box-shadow:0 8px 28px #0002;padding:12px 14px 13px;font-size:13px;display:none;z-index:99}
 #upbox .hd{display:flex;justify-content:space-between;align-items:center;font-weight:600;margin-bottom:8px;color:#333}
 #upbox .pct{color:#3a7bd5;font-variant-numeric:tabular-nums}
@@ -1667,7 +1668,11 @@ small{color:#888}
 #upbox .fill{height:100%;width:100%;transform:scaleX(0);transform-origin:left center;
  background:linear-gradient(90deg,#3a7bd5,#63abf0);border-radius:5px;
  transition:transform .18s linear;will-change:transform}
-#upbox .fn{margin-top:8px;color:#444;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#upbox .fn{margin-top:8px;color:#444;font-size:12px;line-height:1.45;
+ display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;
+ overflow-wrap:anywhere;word-break:break-word}
+#upbox .dir{display:none;margin-top:3px;color:#7a8fa6;font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#upbox .dir::before{content:'→ '}
 #upbox .meta{display:flex;justify-content:space-between;color:#777;font-size:12px;margin-top:4px;
  font-variant-numeric:tabular-nums}
 #upbox .spd{color:#3a7bd5;font-weight:600}
@@ -1814,6 +1819,7 @@ html.dark #upbox{background:#1a212a;border-color:#2c3642;box-shadow:0 10px 30px 
 html.dark #upbox .hd{color:#dfe6ee}
 html.dark #upbox .track{background:#232c37}
 html.dark #upbox .fn{color:#c7d3df}
+html.dark #upbox .dir{color:#7d8fa3}
 html.dark #upbox .meta{color:#8b9aab}
 html.dark #upbox .note{color:#7d8fa3;border-top-color:#28313c}
 html.dark #upbox .uq{border-top-color:#28313c}
@@ -1950,11 +1956,12 @@ html.dark .bar select{background:#232c37;border-color:#33404e;color:#cfe0f2}
   <div class="hd"><span id="upt">上传中</span><span class="pct" id="uppct">0%</span></div>
   <div class="track"><div class="fill" id="upfill"></div></div>
   <div class="fn" id="upfn"></div>
+  <div class="dir" id="updir"></div>
   <div class="meta"><span id="upsize">0 B / 0 B</span><span class="spd" id="upspd">—</span></div>
   <div class="meta"><span id="upeta"></span><span id="upcnt"></span></div>
   <div id="uq" class="uq"></div>
   <div class="acts"><button id="uppause" onclick="togglePause()">⏸ 暂停上传</button><button id="upcancel" onclick="cancelAll()">✕ 取消上传</button></div>
-  <div class="note" id="upnote">上传中可以自由切换目录浏览，上传不会中断；一次选的多批文件会排成队列，一个接一个传；暂停后点「继续上传」接着传</div>
+  <div class="note" id="upnote">可切目录浏览 · 上传不中断 · 多批自动排队 · 暂停后点「继续上传」</div>
 </div>
 <div id="opbox">
   <div class="hd"><span id="opt">正在移动</span><span class="pct" id="oppct">0%</span></div>
@@ -2006,6 +2013,7 @@ const UB=document.getElementById('upbox');
 /* 进度条元素只查一次，避免每个进度事件都重排 DOM */
 const UE={t:document.getElementById('upt'),pct:document.getElementById('uppct'),
  fill:document.getElementById('upfill'),fn:document.getElementById('upfn'),
+ dir:document.getElementById('updir'),
  size:document.getElementById('upsize'),spd:document.getElementById('upspd'),
  eta:document.getElementById('upeta'),cnt:document.getElementById('upcnt'),
  acts:document.querySelector('#upbox .acts'),
@@ -2021,7 +2029,8 @@ function upUI(o){
  if(o.pct!=null){let x=Math.max(0,Math.min(100,o.pct));
   let pt=Math.floor(x)+'%';if(pt!==L.pt){L.pt=pt;UE.pct.textContent=pt}
   let sx=(x/100).toFixed(3);if(sx!==L.sx){L.sx=sx;UE.fill.style.transform='scaleX('+sx+')'}}
- if(o.fn!=null&&o.fn!==L.fn){L.fn=o.fn;UE.fn.textContent=o.fn}
+ if(o.fn!=null&&o.fn!==L.fn){L.fn=o.fn;UE.fn.textContent=o.fn;UE.fn.title=o.fn}
+ if(o.dir!=null&&o.dir!==L.dir){L.dir=o.dir;UE.dir.textContent=o.dir;UE.dir.title=o.dir;UE.dir.style.display=o.dir?'block':'none'}
  if(o.size!=null&&o.size!==L.size){L.size=o.size;UE.size.textContent=o.size}
  if(o.spd!=null&&o.spd!==L.spd){L.spd=o.spd;UE.spd.textContent=o.spd}
  if(o.eta!=null&&o.eta!==L.eta){L.eta=o.eta;UE.eta.textContent=o.eta}
@@ -2650,7 +2659,7 @@ function pump(){
  UB.style.display='block';UB.classList.remove('done');
  renderQ();renderActs();
  upUI({title:'上传中 0/'+t.files.length,pct:t.total?taskBytes(t)/t.total*100:0,
-       fn:t.label,size:fmt(taskBytes(t))+' / '+fmt(t.total),spd:'—',eta:'',
+       fn:t.label,dir:'',size:fmt(taskBytes(t))+' / '+fmt(t.total),spd:'—',eta:'',
        cnt:queueNote()});
  runTask(t).then(function(){
   /* 暂停的任务要留在队列里等「继续」，只有跑完 / 被取消的才摘掉 */
@@ -2661,7 +2670,7 @@ function finishAll(){
  let s=SUM;SUM=null;
  if(s.cancel){UB.style.display='none';renderActs();return}
  UB.classList.add('done');renderActs();
- upUI({title:'全部完成',pct:100,fn:s.fail?(s.fail+' 个文件失败'):'',
+ upUI({title:'全部完成',pct:100,fn:s.fail?(s.fail+' 个文件失败'):'',dir:'',
       size:fmt(s.bytes)+' / '+fmt(s.bytes),spd:'',eta:'',
       cnt:s.tasks+' 个任务 · '+s.files+' 个文件'
         +(s.skip?(' · 跳过 '+s.skip):'')+(s.fail?(' · 失败 '+s.fail):'')});
@@ -2816,7 +2825,7 @@ function runTask(t){
    for(let i=0;i<t.files.length;i++){
     if(t.state!=='run')break;
     let x=t.files[i];
-    upUI({title:'上传中 '+(i+1)+'/'+t.files.length,fn:(x.sub?x.sub+'/':'')+x.name,
+    upUI({title:'上传中 '+(i+1)+'/'+t.files.length,fn:x.name,dir:(x.sub||''),
           cnt:queueNote(),eta:''});
     let mode='replace';
     /* 续传的文件只有 .part，本来就该覆盖，不用再问一遍 */
@@ -2848,7 +2857,7 @@ function runTask(t){
   ctx.stop();
   if(t.state==='pause'){
    renderActs();
-   upUI({title:'已暂停',fn:'',spd:'',eta:'',
+   upUI({title:'已暂停',fn:'',dir:'',spd:'',eta:'',
         cnt:'断点已保存（'+fmt(taskBytes(t))+'）· 点「继续上传」接着传，关了页面下次打开也会问'});
    return}
   if(t.state!=='run')return;            /* 被取消：交给 pump 收拾 */
@@ -3306,7 +3315,8 @@ small{color:#888}
 .share b{color:#1a4d80}.share .addr{display:inline-block;background:#fff;border:1px solid #ccd2da;border-radius:5px;
  padding:4px 9px;margin:4px 6px 0 0;font-family:monospace;color:#0b4f8a;cursor:pointer;user-select:all}
 .share .addr:hover{background:#f0f7ff}.share .hint{color:#557;font-size:12px;margin-top:6px}
-#upbox{position:fixed;right:18px;bottom:18px;width:320px;background:#fff;border:1px solid #d6dde5;
+#upbox{position:fixed;right:18px;bottom:18px;width:360px;max-width:calc(100vw - 24px);
+ max-height:calc(100vh - 36px);overflow:auto;background:#fff;border:1px solid #d6dde5;
  border-radius:10px;box-shadow:0 8px 28px #0002;padding:12px 14px 13px;font-size:13px;display:none;z-index:99}
 #upbox .hd{display:flex;justify-content:space-between;align-items:center;font-weight:600;margin-bottom:8px;color:#333}
 #upbox .pct{color:#3a7bd5;font-variant-numeric:tabular-nums}
@@ -3314,7 +3324,11 @@ small{color:#888}
 #upbox .fill{height:100%;width:100%;transform:scaleX(0);transform-origin:left center;
  background:linear-gradient(90deg,#3a7bd5,#63abf0);border-radius:5px;
  transition:transform .18s linear;will-change:transform}
-#upbox .fn{margin-top:8px;color:#444;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#upbox .fn{margin-top:8px;color:#444;font-size:12px;line-height:1.45;
+ display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;
+ overflow-wrap:anywhere;word-break:break-word}
+#upbox .dir{display:none;margin-top:3px;color:#7a8fa6;font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#upbox .dir::before{content:'→ '}
 #upbox .meta{display:flex;justify-content:space-between;color:#777;font-size:12px;margin-top:4px;
  font-variant-numeric:tabular-nums}
 #upbox .spd{color:#3a7bd5;font-weight:600}
@@ -3461,6 +3475,7 @@ html.dark #upbox{background:#1a212a;border-color:#2c3642;box-shadow:0 10px 30px 
 html.dark #upbox .hd{color:#dfe6ee}
 html.dark #upbox .track{background:#232c37}
 html.dark #upbox .fn{color:#c7d3df}
+html.dark #upbox .dir{color:#7d8fa3}
 html.dark #upbox .meta{color:#8b9aab}
 html.dark #upbox .note{color:#7d8fa3;border-top-color:#28313c}
 html.dark #upbox .uq{border-top-color:#28313c}
@@ -3597,11 +3612,12 @@ html.dark .bar select{background:#232c37;border-color:#33404e;color:#cfe0f2}
   <div class="hd"><span id="upt">Uploading</span><span class="pct" id="uppct">0%</span></div>
   <div class="track"><div class="fill" id="upfill"></div></div>
   <div class="fn" id="upfn"></div>
+  <div class="dir" id="updir"></div>
   <div class="meta"><span id="upsize">0 B / 0 B</span><span class="spd" id="upspd">—</span></div>
   <div class="meta"><span id="upeta"></span><span id="upcnt"></span></div>
   <div id="uq" class="uq"></div>
   <div class="acts"><button id="uppause" onclick="togglePause()">⏸ Pause</button><button id="upcancel" onclick="cancelAll()">✕ Cancel upload</button></div>
-  <div class="note" id="upnote">You can browse other folders while uploading; batches you add line up in a queue and go one after another. After a pause, click Resume to carry on</div>
+  <div class="note" id="upnote">Browse folders while uploading · batches queue up · click Resume after a pause</div>
 </div>
 <div id="opbox">
   <div class="hd"><span id="opt">Moving</span><span class="pct" id="oppct">0%</span></div>
@@ -3653,6 +3669,7 @@ const UB=document.getElementById('upbox');
 /* progress bar elements are looked up once, so progress events never touch the DOM tree */
 const UE={t:document.getElementById('upt'),pct:document.getElementById('uppct'),
  fill:document.getElementById('upfill'),fn:document.getElementById('upfn'),
+ dir:document.getElementById('updir'),
  size:document.getElementById('upsize'),spd:document.getElementById('upspd'),
  eta:document.getElementById('upeta'),cnt:document.getElementById('upcnt'),
  acts:document.querySelector('#upbox .acts'),
@@ -3668,7 +3685,8 @@ function upUI(o){
  if(o.pct!=null){let x=Math.max(0,Math.min(100,o.pct));
   let pt=Math.floor(x)+'%';if(pt!==L.pt){L.pt=pt;UE.pct.textContent=pt}
   let sx=(x/100).toFixed(3);if(sx!==L.sx){L.sx=sx;UE.fill.style.transform='scaleX('+sx+')'}}
- if(o.fn!=null&&o.fn!==L.fn){L.fn=o.fn;UE.fn.textContent=o.fn}
+ if(o.fn!=null&&o.fn!==L.fn){L.fn=o.fn;UE.fn.textContent=o.fn;UE.fn.title=o.fn}
+ if(o.dir!=null&&o.dir!==L.dir){L.dir=o.dir;UE.dir.textContent=o.dir;UE.dir.title=o.dir;UE.dir.style.display=o.dir?'block':'none'}
  if(o.size!=null&&o.size!==L.size){L.size=o.size;UE.size.textContent=o.size}
  if(o.spd!=null&&o.spd!==L.spd){L.spd=o.spd;UE.spd.textContent=o.spd}
  if(o.eta!=null&&o.eta!==L.eta){L.eta=o.eta;UE.eta.textContent=o.eta}
@@ -4297,7 +4315,7 @@ function pump(){
  UB.style.display='block';UB.classList.remove('done');
  renderQ();renderActs();
  upUI({title:'Uploading 0/'+t.files.length,pct:t.total?taskBytes(t)/t.total*100:0,
-       fn:t.label,size:fmt(taskBytes(t))+' / '+fmt(t.total),spd:'—',eta:'',
+       fn:t.label,dir:'',size:fmt(taskBytes(t))+' / '+fmt(t.total),spd:'—',eta:'',
        cnt:queueNote()});
  runTask(t).then(function(){
   /* paused tasks stay in the queue for Resume; only finished or cancelled ones drop out */
@@ -4308,7 +4326,7 @@ function finishAll(){
  let s=SUM;SUM=null;
  if(s.cancel){UB.style.display='none';renderActs();return}
  UB.classList.add('done');renderActs();
- upUI({title:'All done',pct:100,fn:s.fail?(s.fail+' file(s) failed'):'',
+ upUI({title:'All done',pct:100,fn:s.fail?(s.fail+' file(s) failed'):'',dir:'',
       size:fmt(s.bytes)+' / '+fmt(s.bytes),spd:'',eta:'',
       cnt:s.tasks+' tasks · '+s.files+' files'
         +(s.skip?(' · skipped '+s.skip):'')+(s.fail?(' · failed '+s.fail):'')});
@@ -4464,7 +4482,7 @@ function runTask(t){
    for(let i=0;i<t.files.length;i++){
     if(t.state!=='run')break;
     let x=t.files[i];
-    upUI({title:'Uploading '+(i+1)+'/'+t.files.length,fn:(x.sub?x.sub+'/':'')+x.name,
+    upUI({title:'Uploading '+(i+1)+'/'+t.files.length,fn:x.name,dir:(x.sub||''),
           cnt:queueNote(),eta:''});
     let mode='replace';
     /* a resumed file only has a .part, overwriting is expected, never ask again */
@@ -4496,7 +4514,7 @@ function runTask(t){
   ctx.stop();
   if(t.state==='pause'){
    renderActs();
-   upUI({title:'Paused',fn:'',spd:'',eta:'',
+   upUI({title:'Paused',fn:'',dir:'',spd:'',eta:'',
         cnt:'Resume point saved ('+fmt(taskBytes(t))+') - click Resume to carry on; close the page and it asks again next time'});
    return}
   if(t.state!=='run')return;            /* cancelled: pump cleans up */

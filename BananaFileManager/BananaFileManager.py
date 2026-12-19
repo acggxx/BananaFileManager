@@ -89,6 +89,7 @@ HUD_CTL_TTL = 6.0
 # 显示传输卡片而不是闪回时钟。
 UP_BEAT = {"ts": 0.0, "state": ""}      # state: "" / "run" / "paused"
 UP_LAST = {"name": "", "dir": "", "size": 0, "have": 0, "speed": 0.0}
+UP_BATCH = {"total": 0, "base": -1, "have": 0, "ts": 0.0}   # 当前上传任务整批：总字节 / 当前文件之前已完成 / 心跳整批已传，HUD 百分比按它算
 UP_GRACE = 5.0
 
 
@@ -321,6 +322,21 @@ def _xfer_state(s, now):
     return "paused"
 
 
+def _upload_total_pct(now, cur_have=None):
+    """上传任务整批百分比（按总文件夹 / 整批总大小）；没有整批数据或心跳过期时返回 None。
+    cur_have 给出当前文件（服务端会话 / 刚传完文件）的实时字节时，用 /upstart 上报的
+    「当前文件之前已完成字节 + cur_have」实时算，不再等 200ms 心跳；否则退回心跳里的整批已传。"""
+    tot = int(UP_BATCH.get("total", 0) or 0)
+    if tot > 0 and now - float(UP_BATCH.get("ts", 0.0)) < UP_GRACE:
+        base = int(UP_BATCH.get("base", -1))
+        if cur_have is not None and base >= 0:
+            v = base + max(0, int(cur_have))
+        else:
+            v = int(UP_BATCH.get("have", 0) or 0)
+        return round(max(0, min(v, tot)) * 100.0 / tot, 1)
+    return None
+
+
 def hud_status():
     now = time.time()
     with XFER_LOCK:
@@ -365,25 +381,33 @@ def hud_status():
                     spd = 0.0
             size = max(1, int(s.get("size", 0)))
             have = max(0, min(int(s.get("have", 0)), size))
-            out.update({"state": stt, "name": s.get("name", ""), "dir": s.get("dir", ""),
-                        "size": size, "have": have, "pct": round(have * 100.0 / size, 1),
-                        "speed": round(spd, 1), "kind": "upload",
-                        "eta": round((size - have) / spd, 1)
-                        if spd > 1 and have < size else None})
+            upd = {"state": stt, "name": s.get("name", ""), "dir": s.get("dir", ""),
+                   "size": size, "have": have, "pct": round(have * 100.0 / size, 1),
+                   "speed": round(spd, 1), "kind": "upload",
+                   "eta": round((size - have) / spd, 1)
+                   if spd > 1 and have < size else None}
+            tp = _upload_total_pct(now, have if stt == "run" else None)
+            if tp is not None:
+                upd["tpct"] = tp
+            out.update(upd)
         elif beat:
             # 文件间隙：XFER 里暂时没有在传会话，但浏览器心跳说明整个文件夹任务还在跑
             bstate = UP_BEAT["state"]
             size = max(1, int(UP_LAST.get("size", 0) or 1))
             have = max(0, min(int(UP_LAST.get("have", 0) or 0), size))
-            out.update({"state": bstate, "kind": "upload",
-                        "name": UP_LAST.get("name", ""), "dir": UP_LAST.get("dir", ""),
-                        "size": size, "have": have,
-                        "pct": round(have * 100.0 / size, 1),
-                        "speed": round(float(UP_LAST.get("speed", 0.0) or 0.0), 1),
-                        "eta": None,
-                        "runs": 1 if bstate == "run" else 0,
-                        "paused": 1 if bstate == "paused" else 0,
-                        "browser": True})
+            upd = {"state": bstate, "kind": "upload",
+                   "name": UP_LAST.get("name", ""), "dir": UP_LAST.get("dir", ""),
+                   "size": size, "have": have,
+                   "pct": round(have * 100.0 / size, 1),
+                   "speed": round(float(UP_LAST.get("speed", 0.0) or 0.0), 1),
+                   "eta": None,
+                   "runs": 1 if bstate == "run" else 0,
+                   "paused": 1 if bstate == "paused" else 0,
+                   "browser": True}
+            tp = _upload_total_pct(now, int(UP_LAST.get("have", 0) or 0))
+            if tp is not None:
+                upd["tpct"] = tp
+            out.update(upd)
         return out
 
 
@@ -433,6 +457,7 @@ def hud_control(act):
                     XFER.pop(dest, None)
             UP_BEAT["ts"] = 0.0
             UP_BEAT["state"] = ""
+            UP_BATCH.update({"total": 0, "base": -1, "have": 0, "ts": 0.0})
             if now - XFER_POLL["ts"] <= 4.0:
                 # 浏览器还在线：只下发取消命令，让它自己中止 XHR、清队列、删断点；
                 # 服务端不去掐断在途分片，免得浏览器只看到「网络错误」而继续重试。
@@ -2615,7 +2640,7 @@ function cfDo(a){if(CFRES)CFRES(a)}
 function cfAbort(){if(CFRES)CFRES('skip');doCancelAll()}
 
 /* ---------- 分片上传：一片 4MB，断开后能从断点接着传 ---------- */
-let Q=[],RUN=null,SEQ=1,CURX=null,UPLOADING=false,SUM=null,HELD=false;
+let Q=[],RUN=null,SEQ=1,CURX=null,CURCTX=null,UPLOADING=false,SUM=null,HELD=false;
 const CHUNK=4*1024*1024;
 function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){
  return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]})}
@@ -2650,6 +2675,13 @@ function taskLabel(t){
  let nm=t.files[0]?t.files[0].name:'?';
  return (d.length?d[0]+(d.length>1?(' 等 '+d.length+' 个目录'):'/'):'')+nm+(n>1?(' 等 '+n+' 个文件'):'')}
 function taskBytes(t){return t.files.reduce(function(a,x){return a+Math.min(x.got||0,x.size)},0)}
+function upBatchQ(t,x){
+ /* 整批总大小 + 当前文件之前已传字节：/upstart 上报给服务端算掌机 HUD 百分比 */
+ let tot=Math.round(t.total||0);
+ if(!(tot>0))return '';
+ let bd=Math.max(0,Math.min(tot,Math.round(taskBytes(t)-Math.min(x.got||0,x.size))));
+ return '&bt='+tot+'&bd='+bd;
+}
 function queueNote(){
  let w=Q.filter(function(x){return x.state==='wait'}).length;
  let p=Q.filter(function(x){return x.state==='pause'}).length;
@@ -2793,7 +2825,7 @@ function upFile(x,t,ctx,mode){
   let f=x.f,rs=(x.rsub!=null?x.rsub:(x.sub||'')),dir=dirOf(rs,t.path),size=x.size,name=x.final||x.name,qb=qbase(t.root,dir);
   let tries=0,off=0;
   fetch('/upstart?'+qb+'&n='+encodeURIComponent(name)+'&size='+size
-        +'&mode='+mode+'&resume='+(((x.got||0)>0)?1:0),{method:'POST'})
+        +'&mode='+mode+'&resume='+(((x.got||0)>0)?1:0)+upBatchQ(t,x),{method:'POST'})
    .then(r=>r.json()).then(function(j){
     if(!j||!j.ok){res({ok:false,error:(j&&j.error)||'无法开始上传'});return}
     name=j.name;x.final=name;off=Math.min(j.have||0,size);x.got=off;
@@ -2850,7 +2882,7 @@ function makeCtx(t){
   },500)};
  return ctx}
 function runTask(t){
- let ctx=makeCtx(t),policy=t.policy;
+ let ctx=makeCtx(t),policy=t.policy; CURCTX={t:t,ctx:ctx};
  return (async function(){
   let skip=0;
   try{
@@ -2934,9 +2966,19 @@ function cp(e){let t=e.textContent;if(navigator.clipboard)navigator.clipboard.wr
 function st(t){document.getElementById('st').textContent=t}
 /* ---------- handheld HUD remote control: pause / resume / cancel (touch on the lower screen) ---------- */
 let HUDCTL=0;
+function batchInfo(){
+ /* 当前上传任务（总文件夹 / 整批）的字节进度，服务端用它算掌机 HUD 的百分比 */
+ let t=(RUN&&(RUN.state==='run'||RUN.state==='pause'))?RUN:null;
+ if(!t){for(let i=0;i<Q.length;i++)if(Q[i].state==='pause'){t=Q[i];break}}
+ if(!t||!(t.total>0))return '';
+ let cur=taskBytes(t);
+ if(RUN===t&&t.state==='run'&&CURCTX&&CURCTX.t===t){try{cur=CURCTX.ctx.cur()}catch(e){}}
+ cur=Math.max(0,Math.min(t.total,Math.round(cur)));
+ return '&bt='+Math.round(t.total)+'&bh='+cur;
+}
 function hudPoll(){
  let uph=(RUN&&RUN.state==='run')?'run':(Q.some(function(t){return t.state==='pause'})?'paused':'');
- let uu='/upctl?root='+encodeURIComponent(R)+'&p='+encodeURIComponent(P)+'&ack='+HUDCTL+(uph?'&up='+uph:'');
+ let uu='/upctl?root='+encodeURIComponent(R)+'&p='+encodeURIComponent(P)+'&ack='+HUDCTL+(uph?'&up='+uph:'')+batchInfo();
  fetch(uu)
   .then(function(r){return r.json()}).then(function(j){
    if(!j||!j.ok||!j.cmd||!j.id||j.id<=HUDCTL)return;
@@ -4295,7 +4337,7 @@ function cfDo(a){if(CFRES)CFRES(a)}
 function cfAbort(){if(CFRES)CFRES('skip');doCancelAll()}
 
 /* ---------- chunked upload: 4 MB pieces, resume after a drop ---------- */
-let Q=[],RUN=null,SEQ=1,CURX=null,UPLOADING=false,SUM=null,HELD=false;
+let Q=[],RUN=null,SEQ=1,CURX=null,CURCTX=null,UPLOADING=false,SUM=null,HELD=false;
 const CHUNK=4*1024*1024;
 function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){
  return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]})}
@@ -4330,6 +4372,13 @@ function taskLabel(t){
  let nm=t.files[0]?t.files[0].name:'?';
  return (d.length?(d.length>1?d.length+' folders: ':d[0]+'/'):'')+nm+(n>1?' +'+(n-1)+' files':'')}
 function taskBytes(t){return t.files.reduce(function(a,x){return a+Math.min(x.got||0,x.size)},0)}
+function upBatchQ(t,x){
+ /* 整批总大小 + 当前文件之前已传字节：/upstart 上报给服务端算掌机 HUD 百分比 */
+ let tot=Math.round(t.total||0);
+ if(!(tot>0))return '';
+ let bd=Math.max(0,Math.min(tot,Math.round(taskBytes(t)-Math.min(x.got||0,x.size))));
+ return '&bt='+tot+'&bd='+bd;
+}
 function queueNote(){
  let w=Q.filter(function(x){return x.state==='wait'}).length;
  let p=Q.filter(function(x){return x.state==='pause'}).length;
@@ -4473,7 +4522,7 @@ function upFile(x,t,ctx,mode){
   let f=x.f,rs=(x.rsub!=null?x.rsub:(x.sub||'')),dir=dirOf(rs,t.path),size=x.size,name=x.final||x.name,qb=qbase(t.root,dir);
   let tries=0,off=0;
   fetch('/upstart?'+qb+'&n='+encodeURIComponent(name)+'&size='+size
-        +'&mode='+mode+'&resume='+(((x.got||0)>0)?1:0),{method:'POST'})
+        +'&mode='+mode+'&resume='+(((x.got||0)>0)?1:0)+upBatchQ(t,x),{method:'POST'})
    .then(r=>r.json()).then(function(j){
     if(!j||!j.ok){res({ok:false,error:(j&&j.error)||'cannot start the upload'});return}
     name=j.name;x.final=name;off=Math.min(j.have||0,size);x.got=off;
@@ -4530,7 +4579,7 @@ function makeCtx(t){
   },500)};
  return ctx}
 function runTask(t){
- let ctx=makeCtx(t),policy=t.policy;
+ let ctx=makeCtx(t),policy=t.policy; CURCTX={t:t,ctx:ctx};
  return (async function(){
   let skip=0;
   try{
@@ -4615,9 +4664,19 @@ function cp(e){let t=e.textContent;if(navigator.clipboard)navigator.clipboard.wr
 function st(t){document.getElementById('st').textContent=t}
 /* ---------- handheld HUD remote control: pause / resume / cancel (touch on the lower screen) ---------- */
 let HUDCTL=0;
+function batchInfo(){
+ /* 当前上传任务（总文件夹 / 整批）的字节进度，服务端用它算掌机 HUD 的百分比 */
+ let t=(RUN&&(RUN.state==='run'||RUN.state==='pause'))?RUN:null;
+ if(!t){for(let i=0;i<Q.length;i++)if(Q[i].state==='pause'){t=Q[i];break}}
+ if(!t||!(t.total>0))return '';
+ let cur=taskBytes(t);
+ if(RUN===t&&t.state==='run'&&CURCTX&&CURCTX.t===t){try{cur=CURCTX.ctx.cur()}catch(e){}}
+ cur=Math.max(0,Math.min(t.total,Math.round(cur)));
+ return '&bt='+Math.round(t.total)+'&bh='+cur;
+}
 function hudPoll(){
  let uph=(RUN&&RUN.state==='run')?'run':(Q.some(function(t){return t.state==='pause'})?'paused':'');
- let uu='/upctl?root='+encodeURIComponent(R)+'&p='+encodeURIComponent(P)+'&ack='+HUDCTL+(uph?'&up='+uph:'');
+ let uu='/upctl?root='+encodeURIComponent(R)+'&p='+encodeURIComponent(P)+'&ack='+HUDCTL+(uph?'&up='+uph:'')+batchInfo();
  fetch(uu)
   .then(function(r){return r.json()}).then(function(j){
    if(!j||!j.ok||!j.cmd||!j.id||j.id<=HUDCTL)return;
@@ -6101,8 +6160,19 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if mode not in ("replace", "keep"):
                 mode = "replace"
             resume = (q.get("resume") or ["0"])[0] == "1"
+            btot = (q.get("bt") or [""])[0]
+            bbase = (q.get("bd") or [""])[0]
             with XFER_LOCK:
                 XFER_DONE["t"] = 0.0        # 新文件开始：上一批的「完成」提示作废
+                try:
+                    tval = int(btot)
+                    bval = int(bbase)
+                except ValueError:
+                    tval, bval = -1, -1
+                if tval > 0 and bval >= 0:
+                    # 整批总大小 + 本文件之前已完成的字节：HUD 百分比可随当前文件实时更新
+                    UP_BATCH.update({"total": tval, "base": min(bval, tval),
+                                     "have": min(bval, tval), "ts": time.time()})
             try:
                 if size == 0:                 # 空文件：直接落个空壳，不用传分片
                     actual0 = _ci_lookup(p, name)
@@ -6227,6 +6297,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 with XFER_LOCK:
                     UP_BEAT["ts"] = 0.0
                     UP_BEAT["state"] = ""
+                    UP_BATCH.update({"total": 0, "base": -1, "have": 0, "ts": 0.0})
                     if (q.get("c") or ["0"])[0] == "1":
                         # 网页取消 / 失败：立刻把上传会话从 HUD 摘掉（在途分片仍由请求线程收尾），
                         # 下屏不用等 2 秒的 _xfer_state 缓冲才回到时钟。
@@ -6243,6 +6314,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             with XFER_LOCK:
                 UP_BEAT["ts"] = 0.0
                 UP_BEAT["state"] = ""
+                UP_BATCH.update({"total": 0, "base": -1, "have": 0, "ts": 0.0})
                 if XFER or (LOCAL_JOB and LOCAL_JOB.get("active")):
                     return self._json({"ok": False, "busy": True})
                 XFER_DONE.update({"t": now, "name": name, "size": total, "kind": "upload"})
@@ -6252,6 +6324,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             # 网页上传脚本每 0.8s 来取一次掌机 HUD 下的操作（暂停 / 继续 / 取消）
             ack = (q.get("ack") or [""])[0]
             upv = (q.get("up") or [""])[0]
+            btot = (q.get("bt") or [""])[0]
+            bhave = (q.get("bh") or [""])[0]
             now = time.time()
             cmd, cid = "", 0
             with XFER_LOCK:
@@ -6259,11 +6333,19 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if upv in ("run", "paused"):
                     if not (UP_BEAT["state"] in ("run", "paused")
                             and now - float(UP_BEAT.get("ts", 0.0)) < UP_GRACE):
-                        # 新的一轮上传开始：先清掉上一次任务留下的文件名快照
+                        # 新的一轮上传开始：先清掉上一次任务留下的文件名快照与整批进度
                         UP_LAST.update({"name": "", "dir": "", "size": 0,
                                         "have": 0, "speed": 0.0})
+                        UP_BATCH.update({"total": 0, "base": -1, "have": 0, "ts": 0.0})
                     UP_BEAT["state"] = upv
                     UP_BEAT["ts"] = now
+                    try:
+                        tval = int(btot)
+                        hval = int(bhave)
+                    except ValueError:
+                        tval, hval = -1, -1
+                    if tval > 0 and hval >= 0:
+                        UP_BATCH.update({"total": tval, "have": min(hval, tval), "ts": now})
                 if ack:
                     try:
                         if int(ack) >= HUD_CTL["id"]:

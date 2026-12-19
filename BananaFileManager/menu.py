@@ -949,7 +949,7 @@ def main():
                     verb, nm, int(round(float(hd.get("pct", 0)))))
             else:
                 hint = T("传输：%s %d%% · 下屏触摸可控制", "Transfer: %s %d%% · touch the lower HUD") % (
-                    nm, int(round(float(hd.get("pct", 0)))))
+                    nm, int(round(float(hd.get("tpct", hd.get("pct", 0))))))
         elif dual:
             hint = T("下屏 HUD：空闲显示时钟，传输时显示实时进度",
                      "Lower HUD: clock while idle, live progress while transferring")
@@ -999,6 +999,8 @@ def main():
         local = h.get("kind") == "local"
         op_move = h.get("op") == "move"
         pct = max(0.0, min(100.0, float(h.get("pct", 0.0))))
+        # 百分比按整批 / 总文件夹大小（tpct，上传时由服务端给），进度条仍按当前文件（pct）
+        tpct = max(0.0, min(100.0, float(h.get("tpct", pct))))
         accent = P["TEAL"] if run else P["GOLD"]
         # 状态标题 + 百分比
         box(44, 104, 552, 52, P["PANEL"], accent, 2)
@@ -1010,7 +1012,7 @@ def main():
         else:
             head = T("● 正在传输", "● Uploading") if run else T("● 已暂停", "● Paused")
         text(fmed, head, 64, 116, accent)
-        text(fbig, "%d%%" % int(round(pct)), 576, 111, accent, right=True)
+        text(fbig, "%d%%" % int(round(tpct)), 576, 111, accent, right=True)
         # 进度条
         box(64, 164, 512, 16, (26, 30, 46), P["EDGE"], 1)
         fw = int(round(510.0 * pct / 100.0))
@@ -1277,7 +1279,9 @@ def main():
                 state_on, awake_on,
                 int(awake_last + AW_IDLE - now) if awake_on else -1,
                 modal, hs, vm,
-                (int(round(float(hud.get("pct", 0)))), int(hud.get("have", 0)),
+                (int(round(float(hud.get("pct", 0)))),
+                 int(round(float(hud.get("tpct", hud.get("pct", 0))))),
+                 int(hud.get("have", 0)),
                  int(float(hud.get("speed", 0)) // 65536), hud.get("name", ""),
                  bool(hud.get("browser")), hud.get("runs", 0),
                  hud.get("kind"), hud.get("op"), hud.get("dir"),

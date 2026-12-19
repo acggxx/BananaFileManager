@@ -8,24 +8,73 @@ Plain Python 3 standard library, one file, zero dependencies.
 
 `http://IP:8080/` (plain, faster) and `https://IP:8443/` (TLS) · two roots (card 1
 `/data`, card 2 `/run/sd2`) · chunked upload with resume · on-device copy / move ·
-name search · folder download as ZIP · dark theme · touch layout.
+name search · folder download as ZIP · dark theme · touch layout · QR-code handheld
+menu with dual-screen HUD.
 
 给掌机用的浏览器文件服务器：同一个 Wi-Fi 下的电脑或手机的浏览器里就能浏览、上传、
 下载掌机文件，不用数据线、不用 SMB 映射。纯 Python 3 标准库，一个文件，零依赖。
 
+## 2.3 新增功能 / What's New in 2.3
+
+- **掌机双屏菜单**：RG DS / RG DS Plus 上屏显示服务状态、所有 IP 地址、扫码直达二维码与
+  按键提示；下屏是触摸 **HUD** —— 空闲显示时钟，浏览器上传时实时显示文件名、百分比、
+  进度条、已传 / 总大小、速度与剩余时间，触摸即可暂停传输 / 从断点继续 / 取消（点两下确认）
+- **防休眠与网页版一致**：开启时弹窗提醒，10 分钟无操作或无传输自动关闭（传输中会续期）；
+  网页端 ☕ 按钮用 Wake Lock（仅 HTTPS），掌机菜单 **Y 键**写主机端
+  `/run/banana/transfer.pid`（合盖也不断连）
+- **网页「🎮 智能传游戏」**：一次选中一堆 ROM，按后缀自动归进 `roms/<机种>/`
+  （gba / nds / gbc / nes / snes / psx / psp / n64 / megadrive / c64 …）
+- **多任务上传队列 + 断点续传**：边传边加，暂停 / 继续一个键、取消两下确认，
+  关掉页面也不丢进度；重名可选替换 / 并存 / 跳过
+- **完整的网页文件管理**：多选批量（ZIP / 复制 / 移动 / 删除）、按名称 / 大小 / 修改时间
+  排序、递归文件名搜索、整目录流式 ZIP64 下载、机内复制 / 移动 / 粘贴
+- **Store 版附带掌机菜单**：磁贴打开同一套 SDL2 菜单（内置 PySDL2 与字体）；无证书时
+  （只有 8080 端口）菜单和启停脚本也能正确识别服务状态，首次启动会在 `data/cert` 生成证书
+
+- **Dual-screen handheld menu**: on RG DS / RG DS Plus the top screen shows server
+  state, every address, a scannable QR code and key hints; the bottom touch screen
+  is a HUD — a clock while idle, live upload name / percent / progress bar /
+  transferred / total / speed / ETA while a browser uploads, with touch controls to
+  pause, resume from the breakpoint or cancel (tap twice to confirm)
+- **Sleep guard aligned with the web page**: popup when enabled, auto-off after
+  10 minutes without activity or transfers (transfers keep it alive); ☕ on the page
+  uses Wake Lock (HTTPS only), **Y** in the handheld menu writes the host-side
+  `/run/banana/transfer.pid` (stays awake even with the lid closed)
+- **Web "🎮 Smart ROM"**: pick a pile of ROMs and they land in `roms/<system>/`
+  by extension (gba / nds / gbc / nes / snes / psx / psp / n64 / megadrive / c64 …)
+- **Upload queue + resume**: add files while one is uploading, pause / resume with
+  one button, cancel with a two-tap confirm, progress survives a page close;
+  name conflicts offer Replace / Keep both / Skip
+- **Full web file management**: multi-select batch actions (ZIP / copy / move /
+  delete), sort by name / size / modified, recursive name search, streamed ZIP64
+  folder download, on-device copy / move / paste
+- **Store package ships the handheld menu**: the Store tile opens the same SDL2
+  menu (bundled PySDL2 + font); without a certificate (port 8080 only) the menu and
+  start/stop scripts still detect the server state, and the first start makes a
+  certificate in `data/cert`
+
 ## 截图 / Screenshots
 
-| English | 中文 |
+**中文**
+
+| 文件列表（勾选三行后的批量操作条） | 深色主题 |
 |---|---|
-| ![English edition: file list, three rows ticked for one action](docs/screenshots/en-desktop.png) | ![中文版：文件列表，勾选三行做批量操作](docs/screenshots/zh-desktop.png) |
+| ![文件列表，勾选三行后的批量操作条](docs/screenshots/zh-desktop.png) | ![同一列表的深色主题](docs/screenshots/zh-dark.png) |
+| 子目录（带面包屑） | 手机竖屏 |
+| ![roms/neogeo 目录，面包屑是 根目录 / roms / neogeo](docs/screenshots/zh-folders.png) | ![窄窗口下的卡片式列表，批量条固定在底部](docs/screenshots/zh-mobile.png) |
 
-暗色主题、子目录、手机竖屏的样子在[包内说明](BananaFileManager/README.md)里
-（[中文](BananaFileManager/README.md#截图--screenshots) · [English](BananaFileManager/README.md#english)）。
-截图是在 RG DS Plus 上跑的真实界面，列表里是卡里真实的文件。
+**English**
 
-Dark theme, a subfolder and the phone layout are in the
-[package README](BananaFileManager/README.md). Captured from the real UI on an
-RG DS Plus; the rows are what a card really holds.
+| File list (three rows ticked for one action) | Dark theme |
+|---|---|
+| ![File list with three rows ticked, the batch bar above the table](docs/screenshots/en-desktop.png) | ![The same list in the dark theme](docs/screenshots/en-dark.png) |
+| Subfolder (breadcrumb) | Phone layout |
+| ![NEOGEO roms folder, breadcrumb Root / roms / neogeo](docs/screenshots/en-folders.png) | ![Card layout on a narrow window, batch bar at the bottom](docs/screenshots/en-mobile.png) |
+
+Captured from the real UI on an RG DS Plus; the rows are what a card really holds.
+Sort order, theme and language are remembered per browser. 截图都是在 RG DS Plus 上
+跑出来的真实界面；排序、明暗主题和语言都记在浏览器里。完整说明与更多细节见
+[包内说明](BananaFileManager/README.md)（[中文](BananaFileManager/README.md#截图--screenshots) · [English](BananaFileManager/README.md#english)）。
 
 ## 语言 / Languages
 
@@ -68,7 +117,7 @@ python3 tools/make-local-package.py 2.4
 
 解压出来是一个 `BananaFileManager/` 文件夹（含 `libs/`、`fonts/`、证书、Ports 入口），
 整个丢到 `/data` 下就是 `/data/BananaFileManager`，`sh start.sh` 就能用，不用装。
-和 Store 的包的区别只有一个：Store 那个只有服务器和图标，界面是系统自带的。
+和 Store 版相比只差两点：Store 版不带证书和 Ports 入口，但同样带掌机菜单。
 
 That script builds the drop-in folder instead:
 
@@ -77,9 +126,8 @@ python3 tools/make-local-package.py 2.4
 ```
 
 Unzip it, put the `BananaFileManager/` folder at the root of `/data`, run `sh start.sh`.
-Unlike the Store package — server plus icon only, with the system's own menu — this one
-is the complete folder (`libs/`, `fonts/`, certificate, Ports entry), so nothing has
-to be installed.
+Compared with the Store package it adds the shipped certificate and the Ports entry;
+both ship the same on-device menu.
 
 ## 使用 / Use
 
@@ -88,14 +136,53 @@ http://<掌机IP>:8080/     明文，无证书提示，速度更快   plain HTTP
 https://<掌机IP>:8443/    自签证书，首次点「高级 → 继续访问」  self-signed: Advanced → Proceed
 ```
 
-打开就是文件列表，没有登录页。上传可以多选、可以把整个文件夹拖进页面；进度框下面
-一个按钮管暂停 / 继续，一个「✕ 取消上传」（点两下确认）。关掉页面也不丢进度，
-下次打开会问要不要接着上次的任务。右上角 🌐 切换中文 / English（默认跟系统语言）。
+也可以试 `banana.local`（取决于电脑的 mDNS 支持）。打开就是文件列表，没有登录页。
 
-The page is the file list, no login. Upload in bulk or drag folders onto the page;
+- **上传**：点「⬆ 上传文件」可多选、「📁 上传文件夹」或直接把文件 / 文件夹拖进页面；
+  进度弹窗显示百分比、当前文件、速度、剩余时间，可暂停 / 继续 / 取消
+- **智能传游戏**：点「🎮 智能传游戏」一次选中一堆 ROM，按后缀自动归类到 `roms/<机种>/`
+- **断点续传**：下次打开会列没传完的任务，重选一次同名文件从断点接着传
+- **重名**：上传前会读目标目录文件名，同名时问：替换 / 并存（`xxx (1).nds`）/ 跳过
+- **下载 / 搜索 / 排序**：点文件名下载（文件夹自动打包成 ZIP64）；「🔍 搜索文件名…」
+  递归查找，勾「整张卡」从最外层找；点表头按名称 / 大小 / 修改时间排序
+- **复制 / 移动**：每行「复制」或「移动」→ 进目标文件夹 →「📋 粘贴」
+- **多选批量**：勾上几行（或表头总开关），一次 ZIP 打包下载 / 复制 / 移动 / 删除
+- **深色主题 / 防休眠**：右上角「🌙 深色 / ☀️ 浅色」切换；「☕ 防休眠」开启时阻止
+  手机 / 电脑空闲熄屏（HTTPS 下有效），10 分钟无操作自动关闭
+- **语言**：右上角 🌐 切换中文 / English，立即生效并记在浏览器里；默认跟系统语言
+- **停止**：`sh /data/BananaFileManager/stop.sh`
+
+The page is the file list, no login. Upload in bulk (or drag folders onto the page);
 one button pauses and resumes, one cancels (two taps). Closing the page keeps the
-resume offsets and the next visit offers to continue. 🌐 in the header switches
-Chinese / English (system language by default).
+resume offsets and the next visit offers to continue. Use 🎮 Smart ROM to sort a
+pile of ROMs into `roms/<system>/` by extension, sort by clicking the column
+headers, search names recursively (or across the whole card), tick rows for batch
+ZIP / copy / move / delete. 🌙 / ☀️ switches the dark theme, ☕ keeps the browser
+awake while a transfer runs (HTTPS only), and 🌐 in the header switches Chinese /
+English (system language by default).
+
+## 掌机菜单 / On-device menu
+
+装好 Ports 入口（或从 Store 安装）后，**Ports → BananaFileManager**（Store 版则是磁贴）
+会打开全屏 SDL2 菜单：服务状态、所有 IP 地址、**扫码直达二维码**与按键提示。
+
+- **A 键**：启动 / 停止服务　**Y 键**：开 / 关防休眠　**B 键**：退出（菜单不再自动退出）
+- **RG DS / RG DS Plus 双屏**：上屏显示状态、地址、二维码与操作按钮；下屏是触摸 **HUD**——
+  空闲显示时钟，浏览器上传时实时显示文件名、百分比、进度条、速度与剩余时间，
+  触摸即可暂停 / 继续 / 取消传输（取消要点两下确认）
+- 防休眠与网页版一致：开启时弹窗提醒，10 分钟无操作或无传输自动关闭（传输中会续期）；
+  服务停止 / 退出菜单时释放
+- 菜单语言跟系统语言（找不到中文字体时自动英文）
+
+With the installer's Ports entry (or the Store tile), **Ports → BananaFileManager**
+opens the full-screen SDL2 menu: the server state, every IP address, a **QR code**
+to scan with a phone, and key hints. **A** toggles the server, **Y** toggles the
+sleep guard, **B** exits (the menu no longer auto-exits). On dual-screen handhelds
+the top screen shows status, addresses, QR code and buttons, while the bottom touch
+screen is a **HUD**: a clock while idle, live upload progress (name, percent, bar,
+transferred / total, speed, ETA) while a browser uploads, with touch buttons to
+pause, resume from the breakpoint or cancel (tap twice to confirm). The menu follows
+the system language and falls back to English when no CJK font is found.
 
 ## 安全 / Security
 
@@ -113,14 +200,21 @@ the first start instead.
 python3 tools/make-store-package.py 2.4      # -> dist/BananaFileManager-2.4-aarch64.zip
 ```
 
-BananaOS 的 App Store 装的是这个包：服务器 + `launch.sh` / `stop.sh` + `VERSION` +
-256 px 图标，别的都不带。包里**没有证书**（首次启动用 openssl 在 `data/cert` 里生成），
-也**没有 SDL2 菜单**——Store 的图标就是入口，按一下起、再按一下停。
+BananaOS 的 App Store 装的是这个包：服务器 + `menu.py`（内置 PySDL2 与字体）+
+`launch.sh` / `start.sh` / `stop.sh` + `VERSION` + 256 px 图标与说明。包里**没有证书**——
+首次启动会自动生成到 `data/cert`；没有证书（只有 8080 端口）时菜单和启停脚本也能正确
+识别服务状态。Store 的磁贴打开掌机菜单：上屏显示服务状态、地址、二维码与按键，下屏是
+触摸 HUD；**A** 启动 / 停止服务，**Y** 开关防休眠，**B** 退出。菜单起不来时会自动直接
+启动服务，网页照常可用。
 
-The package BananaOS's App Store installs: the server, `launch.sh` / `stop.sh`,
-`VERSION` and the 256 px icon, nothing else. No certificate inside — the first
-start makes one with openssl in `data/cert` — and no SDL2 menu, because the
-Store's tile is the way in: one press starts it, another stops it.
+The package BananaOS's App Store installs: the server, `menu.py` (bundled PySDL2
+and font), `launch.sh` / `start.sh` / `stop.sh`, `VERSION`, the 256 px icon and
+README. No certificate inside — the first start makes one in `data/cert`; without a
+certificate (port 8080 only) the menu and start/stop scripts still detect the server
+state. The Store's tile opens the on-device menu: status, addresses, QR code and key
+hints on the top screen, the touch HUD on the bottom one; **A** starts / stops the
+server, **Y** toggles the sleep guard, **B** exits. If the menu cannot start, it
+falls back to starting the server directly so the web page still works.
 
 ## 目录结构 / Layout
 
@@ -144,6 +238,18 @@ store/                     Store 包的启动脚本与说明 / the Store package
 tools/make-local-package.py  打整包 zip / builds the local zip
 tools/make-store-package.py  打 Store 包 / builds the Store zip
 ```
+
+## 更新记录 / Changelog
+
+- **2.4** — 机内复制 / 移动：右下角进度浮窗（第几项 / 当前文件 / 已用时间 / 完成与失败）；目标已有同名项时先询问
+  **跳过已存在的 / 自动改名并存 / 替换**（文件夹合并，覆盖同名文件）；`/cp`、`/mv` 新增 `mode=keep|replace|skip`
+- **2.3** — RG DS / RG DS Plus 双屏：上屏状态 / 地址 / 二维码 / 按键，下屏触摸 **HUD**
+  （空闲时钟、实时上传进度 / 速度 / 剩余时间；触摸暂停 / 继续 / 取消两下确认）；
+  防休眠对齐网页版（10 分钟无操作自动关，传输中续期）；Store 版附带掌机菜单
+- **2.2** — 中英文合并成一个包，界面默认跟系统语言、网页 🌐 随时切；掌机菜单加二维码与
+  **Y 键防休眠**；网页加「🎮 智能传游戏」
+- **2.1.1** — 排序（名称 / 大小 / 修改时间）与多选批量（ZIP / 复制 / 移动 / 删除）
+- 更早版本见[包内说明的更新记录](BananaFileManager/README.md#更新记录)
 
 ## 授权 / License
 

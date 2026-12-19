@@ -1,4 +1,4 @@
-BananaFileManager 2.3 —— 直接放根目录版（中英双语）
+BananaFileManager 2.4 —— 直接放根目录版（中英双语）
 =====================================================
 
 这个压缩包解压后原样放进掌机存储卡的数据分区根目录（就是能看到 roms/ 目录的那一层，
@@ -38,6 +38,13 @@ Open http://<handheld-ip>:8080/ on any phone or computer on the same Wi-Fi
 certificate once). No login by default. The UI follows the system language;
 the 🌐 button in the page header switches Chinese / English at any time.
 In the menu: A = start/stop the server, Y = sleep guard on/off, B = exit.
+
+2.4 新增：机内复制 / 移动的进度浮窗与覆盖询问
+------------------------------------------------
+  * 卡1 <-> 卡2 复制 / 移动时，右下角出现进度浮窗（正在第几项 / 当前文件 / 已用时间），
+    完成后变绿并显示耗时，有失败项会标红。
+  * 目标文件夹已有同名项时先弹窗询问：跳过已存在的 / 自动改名并存 / 替换
+    （选「替换」时同名文件覆盖，同名文件夹合并，目标里多出来的文件保留）。
 
 2.3 新增：RG DS / RG DS Plus 双屏 HUD + 防休眠对齐网页版
 -----------------------------------------------------------

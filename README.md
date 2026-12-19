@@ -63,7 +63,7 @@ sh stop.sh       # 停止 / stop
 不想跑安装脚本的话，`tools/make-local-package.py` 打的是「直接放根目录」的整目录包：
 
 ```sh
-python3 tools/make-local-package.py 2.3
+python3 tools/make-local-package.py 2.4
 ```
 
 解压出来是一个 `BananaFileManager/` 文件夹（含 `libs/`、`fonts/`、证书、Ports 入口），
@@ -73,7 +73,7 @@ python3 tools/make-local-package.py 2.3
 That script builds the drop-in folder instead:
 
 ```sh
-python3 tools/make-local-package.py 2.3
+python3 tools/make-local-package.py 2.4
 ```
 
 Unzip it, put the `BananaFileManager/` folder at the root of `/data`, run `sh start.sh`.
@@ -110,7 +110,7 @@ the first start instead.
 ## Store 版 / The Store package
 
 ```sh
-python3 tools/make-store-package.py 2.3      # -> dist/BananaFileManager-2.2-aarch64.zip
+python3 tools/make-store-package.py 2.4      # -> dist/BananaFileManager-2.4-aarch64.zip
 ```
 
 BananaOS 的 App Store 装的是这个包：服务器 + `launch.sh` / `stop.sh` + `VERSION` +

@@ -75,7 +75,7 @@ remembered per browser.
 **方式一：一键脚本（推荐）**
 
 ```sh
-tar xzf BananaFileManager-2.4.tar.gz -C /data
+tar xzf BananaFileManager-2.5.tar.gz -C /data
 sh /data/BananaFileManager/install.sh
 ```
 
@@ -148,6 +148,7 @@ https://<掌机IP>:8443/    ← 加密；首次会报「证书不安全」→ �
 
 ### 更新记录
 
+- **2.5** — 机内复制 / 移动实机修复：进度浮窗自适应宽度、长文件名和目标路径换行不截断，新增已处理大小 / 速度 / 剩余时间，完成浮窗不再被刷新截断；掌机下屏 HUD 实时显示机内复制 / 移动进度（操作类型、文件名、百分比、大小、速度、剩余时间、第几项）；卡1 / 卡2 切换保留当前相对目录，目标卡没有该目录时回退到最近上级并提示
 - **2.4** — 机内复制 / 移动：右下角进度浮窗（第几项 / 当前文件 / 已用时间 / 完成与失败状态）；目标已有同名项时先询问：跳过已存在的 / 自动改名并存 / 替换（文件夹合并，覆盖同名文件，写临时文件后原子替换）；/cp、/mv 新增 mode=keep|replace|skip
 - **2.3** — RG DS / RG DS Plus 双屏：上屏状态 / 地址 / 二维码 / 按键，下屏触摸 **HUD**（空闲时钟、实时上传进度 / 速度 / 剩余时间、传输完成卡片；触摸暂停 / 继续断点续传 / 取消两下确认）；防休眠对齐网页版（30 秒退出取消，10 分钟无操作或传输自动关，开启时上屏弹窗）；弹窗 / toast 不再上下屏重复；旧安装证书自动迁移，没有证书时只显示实际监听的 8080
 - **2.2** — 中英文合并成一个包：界面默认跟系统语言（`settings.conf` 的 `language=`），网页右上角 🌐 随时切（cookie `bfm_lang`），`BFM_LANG=zh|en` 可强制；掌机菜单显示二维码 + **Y 键防休眠**；网页加「🎮 智能传游戏」，ROM 按后缀自动归进 `roms/<机种>/`
@@ -193,7 +194,7 @@ https://<掌机IP>:8443/    ← 加密；首次会报「证书不安全」→ �
 **One-shot script** (recommended). Copy the folder to the device and run:
 
 ```sh
-tar xzf BananaFileManager-2.4.tar.gz -C /data
+tar xzf BananaFileManager-2.5.tar.gz -C /data
 sh /data/BananaFileManager/install.sh
 ```
 
@@ -209,7 +210,7 @@ sh stop.sh
 python3 BananaFileManager.py     # or run it in the foreground
 ```
 
-**Drop-in folder** — `python3 tools/make-local-package.py 2.4` builds a zip whose
+**Drop-in folder** — `python3 tools/make-local-package.py 2.5` builds a zip whose
 `BananaFileManager/` folder (with `libs/`, `fonts/`, the certificate and the
 Ports entry) just goes under `/data`; then `sh start.sh`. Nothing to install.
 
@@ -294,6 +295,7 @@ Joining the 5 GHz SSID is the only real speed-up (~+25–80%).
 
 ### Changelog
 
+- **2.5** — on-device copy / move fixes from real-device testing: the progress popup adapts to narrow screens and wraps long file names and target paths instead of cutting them off, adds processed bytes / total size, speed and ETA, and the done popup is no longer wiped by the refresh; the handheld lower-screen HUD now shows live internal copy / move progress (operation, file name, percent, size, speed, ETA, item N of M); switching Card 1 / Card 2 keeps the current relative folder, falling back to the nearest parent with a notice when the target card lacks it
 - **2.4** — on-device copy / move: bottom-right progress popup (item N of M, current file, elapsed, done / failure state); when the target already has the same name it asks Skip existing / Keep both (auto-rename) / Replace (folders merge, same-name files are overwritten atomically through a temp file); /cp and /mv accept mode=keep|replace|skip
 - **2.3** — RG DS / RG DS Plus dual screens: top shows status / addresses / QR / buttons; the lower touch screen is a **HUD** (idle clock, live upload progress / speed / ETA, done card; tap to pause, resume from the breakpoint or cancel with a two-tap confirm). Sleep guard now matches the web page: no 30 s auto-exit, 10 min idle / no-transfer auto-off, popup notice on the top screen only; toasts show on the bottom screen only. Certificates are migrated from the old install; without a certificate only the actually listening 8080 is shown
 - **2.2** — one package for both languages (system language by default, 🌐 switch per browser, `BFM_LANG` override); QR code + Y sleep guard in the handheld menu; Smart ROM upload in the page

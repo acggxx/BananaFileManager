@@ -153,6 +153,97 @@ def _xfer_finish(dest):
                               "size": s.get("size", 0)})
 
 
+# ---------- 机内复制 / 移动的实时进度（网页浮窗 + 掌机下屏 HUD 共用） ----------
+LOCAL_JOB = None            # 当前正在跑的机内复制 / 移动（网页一次只发一个请求，串行）
+
+
+def _scan_size(path):
+    """要复制的总字节和文件数（目录递归；读不到的项跳过）。"""
+    try:
+        if os.path.isfile(path):
+            return os.path.getsize(path), 1
+    except OSError:
+        return 0, 0
+    total, files = 0, 0
+    for dp, dns, fns in os.walk(path):
+        for f in fns:
+            try:
+                total += os.path.getsize(os.path.join(dp, f))
+                files += 1
+            except OSError:
+                pass
+    return total, files
+
+
+def _local_begin(op, root_key, rel, src, dst_root, dst_rel, batch_i=0, batch_total=0):
+    global LOCAL_JOB
+    total, files = _scan_size(src)
+    now = time.time()
+    job = {"active": True, "op": op, "name": os.path.basename(src.rstrip(os.sep)),
+           "dir": dst_rel or "", "root": dst_root, "src_root": root_key, "src_rel": rel,
+           "bytes": int(total), "size": max(1, int(total)), "have": 0,
+           "files_total": files, "files_done": 0,
+           "batch_i": max(0, int(batch_i or 0)), "batch_total": max(0, int(batch_total or 0)),
+           "started": now, "updated": now, "last_prog": now,
+           "samples": [(now, 0)]}
+    with XFER_LOCK:
+        LOCAL_JOB = job
+    return job
+
+
+def _local_progress(job, n):
+    """复制回调：每写完一块记字节数，HUD / 浮窗据此算百分比和速度。"""
+    now = time.time()
+    with XFER_LOCK:
+        if not job.get("active"):
+            return
+        job["have"] = min(int(job.get("size", 1)), int(job.get("have", 0)) + int(n))
+        job["updated"] = now
+        job["last_prog"] = now
+        pts = job["samples"]
+        pts.append((now, job["have"]))
+        cut = now - 3.2
+        while len(pts) > 2 and pts[0][0] < cut:
+            pts.pop(0)
+
+
+def _local_finish(job, ok=True):
+    global LOCAL_JOB
+    now = time.time()
+    with XFER_LOCK:
+        job["active"] = False
+        job["updated"] = now
+        if ok:
+            job["have"] = job["size"]
+            job["files_done"] = job["files_total"]
+            bt, bi = job.get("batch_total") or 0, job.get("batch_i") or 0
+            if not (bt > 1 and 0 < bi < bt):   # 一批多选时只在最后一项完成才闪「完成」
+                XFER_DONE.update({"t": now, "name": job.get("name", ""),
+                                  "size": job.get("bytes", 0), "kind": "local"})
+        if LOCAL_JOB is job:
+            LOCAL_JOB = None
+
+
+def _local_status(now):
+    """hud_status() 用：把正在跑的机内复制 / 移动整理成和上传一样的字段。"""
+    with XFER_LOCK:
+        job = LOCAL_JOB
+        if not job or not job.get("active"):
+            return None
+        size = max(1, int(job.get("size", 1)))
+        have = max(0, min(int(job.get("have", 0)), size))
+        spd = _xfer_speed(job, now)
+        return {"state": "run", "kind": "local", "op": job.get("op", "copy"),
+                "name": job.get("name", ""), "dir": job.get("dir", ""),
+                "size": size, "have": have, "pct": round(have * 100.0 / size, 1),
+                "speed": round(spd, 1),
+                "eta": round((size - have) / spd, 1) if spd > 1 and have < size else None,
+                "runs": 1, "paused": 0, "browser": True,
+                "files_total": job.get("files_total", 0),
+                "files_done": job.get("files_done", 0),
+                "batch_i": job.get("batch_i", 0), "batch_total": job.get("batch_total", 0)}
+
+
 def _hud_ctl_set(act):
     with XFER_LOCK:
         HUD_CTL["id"] += 1
@@ -201,6 +292,7 @@ def hud_status():
         done = None
         if now - XFER_DONE.get("t", 0.0) < 5.0:
             done = {"name": XFER_DONE.get("name", ""), "size": XFER_DONE.get("size", 0),
+                    "kind": XFER_DONE.get("kind", ""),
                     "age": round(now - XFER_DONE.get("t", now), 2)}
         out = {"ok": True, "ts": now, "state": "idle", "name": "", "dir": "",
                "size": 0, "have": 0, "pct": 0.0, "speed": 0.0, "eta": None,
@@ -212,9 +304,13 @@ def hud_status():
             have = max(0, min(int(s.get("have", 0)), size))
             out.update({"state": stt, "name": s.get("name", ""), "dir": s.get("dir", ""),
                         "size": size, "have": have, "pct": round(have * 100.0 / size, 1),
-                        "speed": round(spd, 1),
+                        "speed": round(spd, 1), "kind": "upload",
                         "eta": round((size - have) / spd, 1)
                         if spd > 1 and have < size else None})
+        else:
+            loc = _local_status(now)
+            if loc:
+                out.update(loc)
         return out
 
 
@@ -725,20 +821,26 @@ def _unique_path(full):
     return os.path.join(d, "%s (%d)%s" % (base, int(time.time()), ext))
 
 
-def _copy_file(src, dst):
+def _copy_file(src, dst, progress=None):
     with open(src, "rb") as fi, open(dst, "wb") as fo:
-        shutil.copyfileobj(fi, fo, 1024 * 1024)
+        while True:
+            buf = fi.read(1024 * 1024)
+            if not buf:
+                break
+            fo.write(buf)
+            if progress:
+                progress(len(buf))
     try:
         shutil.copystat(src, dst)  # 卡是 FAT32/exFAT，权限位可能设不上，忽略
     except OSError:
         pass
 
 
-def _copy_file_atomic(src, dst):
+def _copy_file_atomic(src, dst, progress=None):
     """replace 模式用：先写 <dst>.part 再原子替换，复制中途出错不会把原文件写残。"""
     part = dst + ".part"
     try:
-        _copy_file(src, part)
+        _copy_file(src, part, progress=progress)
         os.replace(part, dst)
     except OSError:
         try:
@@ -748,7 +850,7 @@ def _copy_file_atomic(src, dst):
         raise
 
 
-def _copy_tree(src, dst, replace=False):
+def _copy_tree(src, dst, replace=False, progress=None):
     """递归复制。不用 shutil.copytree：它在 FAT 卡上会因 copystat 报错半途而废。
     replace=True：目标里同名文件覆盖；同名文件夹合并（保留目标里多出来的文件）。"""
     os.makedirs(dst, exist_ok=True)
@@ -758,19 +860,19 @@ def _copy_tree(src, dst, replace=False):
             if entry.is_dir(follow_symlinks=False):
                 if replace and os.path.exists(d) and not os.path.isdir(d):
                     os.remove(d)
-                _copy_tree(s, d, replace)
+                _copy_tree(s, d, replace, progress=progress)
             elif entry.is_file(follow_symlinks=False):
                 if replace and os.path.isdir(d) and not os.path.islink(d):
                     shutil.rmtree(d)
                 if replace:
-                    _copy_file_atomic(s, d)
+                    _copy_file_atomic(s, d, progress=progress)
                 else:
-                    _copy_file(s, d)
+                    _copy_file(s, d, progress=progress)
         except OSError:
             continue  # 单个坏文件跳过，别让整次复制白干
 
 
-def transfer(src, dest_dir, move=False, mode="keep"):
+def transfer(src, dest_dir, move=False, mode="keep", progress=None):
     """把 src（文件或目录）搬进 dest_dir。返回最终文件名；mode=skip 跳过时返回 None。
     mode: keep=重名自动改成 xxx (1)；replace=覆盖同名文件（文件夹合并）；skip=重名跳过。"""
     if mode not in ("keep", "replace", "skip"):
@@ -799,14 +901,14 @@ def transfer(src, dest_dir, move=False, mode="keep"):
     if is_dir:
         if mode == "replace" and os.path.exists(dest) and not os.path.isdir(dest):
             os.remove(dest)
-        _copy_tree(src, dest, replace=(mode == "replace"))
+        _copy_tree(src, dest, replace=(mode == "replace"), progress=progress)
     else:
         if mode == "replace" and os.path.isdir(dest) and not os.path.islink(dest):
             shutil.rmtree(dest)
         if mode == "replace":
-            _copy_file_atomic(src, dest)
+            _copy_file_atomic(src, dest, progress=progress)
         else:
-            _copy_file(src, dest)
+            _copy_file(src, dest, progress=progress)
     if move:
         if is_dir:
             shutil.rmtree(src)
@@ -1038,7 +1140,8 @@ small{color:#888}
 #upbox .qi .qn{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #upbox .qi .qp{color:#7a8fa6;font-variant-numeric:tabular-nums;white-space:nowrap}
 #upbox .qi.pz .qp{color:#c08a2b}
-#opbox{position:fixed;right:18px;bottom:18px;width:320px;background:#fff;border:1px solid #d6dde5;
+#opbox{position:fixed;right:14px;bottom:calc(14px + env(safe-area-inset-bottom));width:360px;max-width:calc(100vw - 20px);
+ background:#fff;border:1px solid #d6dde5;
  border-radius:10px;box-shadow:0 8px 28px #0002;padding:12px 14px 13px;font-size:13px;display:none;z-index:98}
 #opbox .hd{display:flex;justify-content:space-between;align-items:center;font-weight:600;margin-bottom:8px;color:#333}
 #opbox .pct{color:#3a7bd5;font-variant-numeric:tabular-nums}
@@ -1046,12 +1149,15 @@ small{color:#888}
 #opbox .fill{height:100%;width:100%;transform:scaleX(0);transform-origin:left center;
  background:linear-gradient(90deg,#3a7bd5,#63abf0);border-radius:5px;
  transition:transform .18s linear;will-change:transform}
-#opbox .fn{margin-top:8px;color:#444;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-#opbox .meta{display:flex;justify-content:space-between;gap:10px;color:#777;font-size:12px;margin-top:4px;
+#opbox .fn{margin-top:8px;color:#444;font-size:12px;line-height:1.45;white-space:normal;
+ overflow-wrap:anywhere;word-break:break-word}
+#opbox .meta{display:flex;justify-content:space-between;align-items:flex-start;gap:10px;color:#777;font-size:12px;margin-top:4px;
  font-variant-numeric:tabular-nums}
-#opbox .meta span:first-child{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#opbox .meta span:first-child{min-width:0;overflow-wrap:anywhere;word-break:break-word}
+#opbox .meta span:last-child{flex:none;white-space:nowrap}
 #opbox.done{border-color:#bfe3c3}#opbox.done .fill{background:#43a047}#opbox.done .pct{color:#2e7d32}
 #opbox.err{border-color:#e6b3ae}#opbox.err .fill{background:#c0392b}#opbox.err .pct{color:#c0392b}
+@media (max-width:760px){#opbox{left:8px;right:8px;bottom:calc(76px + env(safe-area-inset-bottom));width:auto;max-width:none}}
 #cfbox{position:fixed;inset:0;background:rgba(20,30,45,.45);display:none;align-items:center;
  justify-content:center;z-index:300}
 #cfbox.on{display:flex}
@@ -1073,14 +1179,15 @@ small{color:#888}
 #pcbox{position:fixed;inset:0;background:rgba(20,30,45,.45);display:none;align-items:center;
  justify-content:center;z-index:305}
 #pcbox.on{display:flex}
-#pcbox .cf{background:#fff;border-radius:12px;padding:20px 22px 16px;width:450px;max-width:92vw;
- box-shadow:0 18px 50px #0004}
+#pcbox .cf{background:#fff;border-radius:12px;padding:20px 22px 16px;width:450px;max-width:calc(100vw - 20px);
+ max-height:calc(100vh - 20px);overflow:auto;box-shadow:0 18px 50px #0004}
 #pcbox .cfh{font-size:16px;font-weight:700;color:#1a2b3c;margin-bottom:10px}
 #pcbox .cfn{font-family:monospace;background:#f4f7fa;border:1px solid #e2e8ef;border-radius:6px;
- padding:7px 10px;font-size:12px;color:#2b4a67;word-break:break-all;margin-bottom:12px}
+ padding:7px 10px;font-size:12px;color:#2b4a67;word-break:break-all;margin-bottom:12px;
+ max-height:140px;overflow:auto}
 #pcbox .cfq{font-size:13px;color:#5a6a7a;margin-bottom:8px}
-#pcbox .cfb{text-align:right}
-#pcbox .cfb button{padding:6px 12px;margin-left:6px;font-size:13px;border:1px solid #ccd2da;
+#pcbox .cfb{display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end}
+#pcbox .cfb button{padding:6px 12px;margin-left:0;font-size:13px;border:1px solid #ccd2da;
  background:#fff;border-radius:6px;cursor:pointer}
 #pcbox .cfb button.pri{background:#3a7bd5;border-color:#3a7bd5;color:#fff}
 #pcbox .cfb button.pri:hover{background:#2f6ac0}
@@ -1267,6 +1374,7 @@ html.dark .bar select{background:#232c37;border-color:#33404e;color:#cfe0f2}
   <div class="track"><div class="fill" id="opfill"></div></div>
   <div class="fn" id="opfn"></div>
   <div class="meta"><span id="opdir"></span><span id="optm"></span></div>
+  <div class="meta"><span id="opsize"></span><span id="opspd"></span></div>
 </div>
 <div id="pcbox"><div class="cf">
   <div class="cfh" id="pctitle">⚠️ 目标文件夹里已有同名项</div>
@@ -1400,33 +1508,62 @@ function renderPaste(){
 const OE={box:document.getElementById('opbox'),t:document.getElementById('opt'),
  pct:document.getElementById('oppct'),fill:document.getElementById('opfill'),
  fn:document.getElementById('opfn'),dir:document.getElementById('opdir'),
- tm:document.getElementById('optm')};
+ tm:document.getElementById('optm'),size:document.getElementById('opsize'),
+ spd:document.getElementById('opspd')};
+let OP_POLL=null,OP_I=0,OP_TOTAL=0,OP_T0=0;
+function opSetPct(x){
+ x=Math.max(0,Math.min(100,x));
+ OE.pct.textContent=Math.floor(x)+'%';
+ OE.fill.style.transform='scaleX('+(x/100).toFixed(3)+')';
+}
 function opShow(mv,total){
  OE.box.classList.remove('done','err');OE.box.style.display='block';
  OE.t.textContent=(mv?'正在移动':'正在复制')+' 0 / '+total;
- OE.pct.textContent='0%';OE.fill.style.transform='scaleX(0)';
+ opSetPct(0);
  OE.fn.textContent='';OE.dir.textContent='→ '+(P?'/'+P:'根目录');OE.tm.textContent='';
+ OE.size.textContent='';OE.spd.textContent='';
+ OP_I=0;OP_TOTAL=total;OP_T0=Date.now();
 }
 function opProgress(mv,i,total,name,t0){
- let x=total?Math.min(100,i*100/total):0;
+ OP_I=i;OP_TOTAL=total;OP_T0=t0;
  OE.t.textContent=(mv?'正在移动 ':'正在复制 ')+i+' / '+total;
- OE.pct.textContent=(total?Math.floor(x):0)+'%';
- OE.fill.style.transform='scaleX('+(x/100).toFixed(3)+')';
+ opSetPct(total?i*100/total:0);
  OE.fn.textContent=name||'';
+ OE.size.textContent='';OE.spd.textContent='';
  OE.tm.textContent=((Date.now()-t0)/1000).toFixed(1)+' 秒';
 }
+function opPoll(){
+ if(!OP_TOTAL)return;
+ fetch('/api/hud/status',{cache:'no-store'}).then(function(r){return r.json()}).then(function(j){
+  if(!j||!j.ok||j.kind!=='local'||j.state!=='run')return;
+  let cur=(typeof j.pct==='number')?j.pct:0;
+  let y=OP_TOTAL?(((OP_I>0?OP_I-1:0)+cur/100)*100/OP_TOTAL):0;
+  opSetPct(y);
+  if(j.size)OE.size.textContent='已处理 '+fmt(j.have||0)+' / '+fmt(j.size);
+  if(j.speed>512){
+   let sp='约 '+fmt(j.speed)+'/s';
+   if(j.eta!=null){let t=Number(j.eta);
+    sp+=' · 剩余约 '+(t>=60?Math.floor(t/60)+' 分 '+Math.round(t%60)+' 秒':t.toFixed(1)+' 秒')}
+   OE.spd.textContent=sp;
+  }else OE.spd.textContent='正在计算速度…';
+  OE.tm.textContent=((Date.now()-OP_T0)/1000).toFixed(1)+' 秒';
+ }).catch(function(){});
+}
 function opDone(mv,total,bad,t0){
+ if(OP_POLL){clearInterval(OP_POLL);OP_POLL=null}
+ OP_TOTAL=0;
  let s=((Date.now()-t0)/1000).toFixed(1)+' 秒';
  if(bad){
   OE.box.classList.add('err');OE.fill.style.transform='scaleX(1)';
   OE.t.textContent=(mv?'移动':'复制')+'未全部完成';
-  OE.pct.textContent=bad+' 项失败';OE.fn.textContent='';OE.tm.textContent=s;
+  OE.pct.textContent=bad+' 项失败';OE.fn.textContent='';
  }else{
   OE.box.classList.add('done');OE.fill.style.transform='scaleX(1)';
   OE.t.textContent=(mv?'已移动 ':'已复制 ')+total+' 项';
-  OE.pct.textContent='100%';OE.fn.textContent='';OE.tm.textContent=s;
+  OE.pct.textContent='100%';OE.fn.textContent='';
  }
- setTimeout(function(){OE.box.style.display='none'},2200);
+ OE.tm.textContent=s;OE.size.textContent='';OE.spd.textContent='';
+ setTimeout(function(){OE.box.style.display='none'},2600);
 }
 let PCFUN=null;
 function askPasteConflict(names){
@@ -1465,6 +1602,8 @@ function pasteClip(){
  function startPaste(mode,arr){
   let total=arr.length,i=0,bad=[],got='',t0=Date.now();
   opShow(mv,total);
+  if(OP_POLL)clearInterval(OP_POLL);
+  OP_POLL=setInterval(opPoll,450);
   if(total===1)st('正在'+(mv?'移动':'复制')+'：'+nm+' …（大文件夹要等一会儿，先别关页面）');
   function step(){
    if(i>=total){
@@ -1477,7 +1616,7 @@ function pasteClip(){
     else if(total===1)st('已'+(mv?'移动':'复制')+'：'+(got||nm)+'（'+s+'）'
       +((got&&got!==nm&&mode==='keep')?'　目标里已有同名，自动加了序号':''));
     else st('已'+(mv?'移动':'复制')+' '+total+' 项（'+s+'）');
-    setTimeout(refresh,1700);   /* 留一点时间让人看清提示 */
+    setTimeout(function(){navTo(location.href,true)},1800);   /* 只刷新列表，保留完成浮窗 */
     return;
    }
    let p=arr[i],cur=names[list.indexOf(p)]||decodeURIComponent(p.split('/').pop());
@@ -1486,7 +1625,8 @@ function pasteClip(){
    if(total>1)st('正在'+(mv?'移动':'复制')+'：'+i+' / '+total+' …');
    fetch('/'+(mv?'mv':'cp')+'?root='+encodeURIComponent(root)
      +'&toRoot='+encodeURIComponent(R)+'&p='+encodeURIComponent(p)
-     +'&to='+encodeURIComponent(to)+'&mode='+encodeURIComponent(mode))
+     +'&to='+encodeURIComponent(to)+'&mode='+encodeURIComponent(mode)
+     +'&bi='+i+'&bt='+total)
     .then(r=>r.json()).then(function(j){
      if(j&&j.ok){if(!j.skipped&&j.name){got=j.name}}
      else bad.push(decodeURIComponent(p));
@@ -2241,7 +2381,8 @@ document.addEventListener('drop',function(e){
 });
 /* ---------- 上传中切目录：不整页刷新，只换 header/main（XHR 不会被打断） ---------- */
 function navTo(url,replace){
- fetch(url,{cache:'no-store'}).then(function(r){if(!r.ok)throw 0;return r.text()})
+ let fu=url;
+ fetch(url,{cache:'no-store'}).then(function(r){if(!r.ok)throw 0;fu=r.url||url;return r.text()})
   .then(function(t){
    let d=new DOMParser().parseFromString(t,'text/html');
    let nh=d.querySelector('header'),nm=d.querySelector('main');
@@ -2250,7 +2391,7 @@ function navTo(url,replace){
    ch.innerHTML=nh.innerHTML;cm.innerHTML=nm.innerHTML;
    /* header / main 是新换进来的，剪贴板按钮和防休眠开关要按当前状态重画一遍 */
    renderPaste();renderAwake();renderTheme();renderQ();renderActs();touchAct();
-   try{let u=new URL(url,location.href);
+   try{let u=new URL(fu,location.href);
     R=u.searchParams.get('root')||R;P=u.searchParams.get('p')||'';
     document.getElementById('dropdir').textContent=P?'/'+P:'根目录';
     if(replace)history.replaceState(null,'',u.href);else history.pushState(null,'',u.href);
@@ -2478,7 +2619,8 @@ small{color:#888}
 #upbox .qi .qn{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #upbox .qi .qp{color:#7a8fa6;font-variant-numeric:tabular-nums;white-space:nowrap}
 #upbox .qi.pz .qp{color:#c08a2b}
-#opbox{position:fixed;right:18px;bottom:18px;width:320px;background:#fff;border:1px solid #d6dde5;
+#opbox{position:fixed;right:14px;bottom:calc(14px + env(safe-area-inset-bottom));width:360px;max-width:calc(100vw - 20px);
+ background:#fff;border:1px solid #d6dde5;
  border-radius:10px;box-shadow:0 8px 28px #0002;padding:12px 14px 13px;font-size:13px;display:none;z-index:98}
 #opbox .hd{display:flex;justify-content:space-between;align-items:center;font-weight:600;margin-bottom:8px;color:#333}
 #opbox .pct{color:#3a7bd5;font-variant-numeric:tabular-nums}
@@ -2486,12 +2628,15 @@ small{color:#888}
 #opbox .fill{height:100%;width:100%;transform:scaleX(0);transform-origin:left center;
  background:linear-gradient(90deg,#3a7bd5,#63abf0);border-radius:5px;
  transition:transform .18s linear;will-change:transform}
-#opbox .fn{margin-top:8px;color:#444;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-#opbox .meta{display:flex;justify-content:space-between;gap:10px;color:#777;font-size:12px;margin-top:4px;
+#opbox .fn{margin-top:8px;color:#444;font-size:12px;line-height:1.45;white-space:normal;
+ overflow-wrap:anywhere;word-break:break-word}
+#opbox .meta{display:flex;justify-content:space-between;align-items:flex-start;gap:10px;color:#777;font-size:12px;margin-top:4px;
  font-variant-numeric:tabular-nums}
-#opbox .meta span:first-child{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#opbox .meta span:first-child{min-width:0;overflow-wrap:anywhere;word-break:break-word}
+#opbox .meta span:last-child{flex:none;white-space:nowrap}
 #opbox.done{border-color:#bfe3c3}#opbox.done .fill{background:#43a047}#opbox.done .pct{color:#2e7d32}
 #opbox.err{border-color:#e6b3ae}#opbox.err .fill{background:#c0392b}#opbox.err .pct{color:#c0392b}
+@media (max-width:760px){#opbox{left:8px;right:8px;bottom:calc(76px + env(safe-area-inset-bottom));width:auto;max-width:none}}
 #cfbox{position:fixed;inset:0;background:rgba(20,30,45,.45);display:none;align-items:center;
  justify-content:center;z-index:300}
 #cfbox.on{display:flex}
@@ -2513,14 +2658,15 @@ small{color:#888}
 #pcbox{position:fixed;inset:0;background:rgba(20,30,45,.45);display:none;align-items:center;
  justify-content:center;z-index:305}
 #pcbox.on{display:flex}
-#pcbox .cf{background:#fff;border-radius:12px;padding:20px 22px 16px;width:450px;max-width:92vw;
- box-shadow:0 18px 50px #0004}
+#pcbox .cf{background:#fff;border-radius:12px;padding:20px 22px 16px;width:450px;max-width:calc(100vw - 20px);
+ max-height:calc(100vh - 20px);overflow:auto;box-shadow:0 18px 50px #0004}
 #pcbox .cfh{font-size:16px;font-weight:700;color:#1a2b3c;margin-bottom:10px}
 #pcbox .cfn{font-family:monospace;background:#f4f7fa;border:1px solid #e2e8ef;border-radius:6px;
- padding:7px 10px;font-size:12px;color:#2b4a67;word-break:break-all;margin-bottom:12px}
+ padding:7px 10px;font-size:12px;color:#2b4a67;word-break:break-all;margin-bottom:12px;
+ max-height:140px;overflow:auto}
 #pcbox .cfq{font-size:13px;color:#5a6a7a;margin-bottom:8px}
-#pcbox .cfb{text-align:right}
-#pcbox .cfb button{padding:6px 12px;margin-left:6px;font-size:13px;border:1px solid #ccd2da;
+#pcbox .cfb{display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end}
+#pcbox .cfb button{padding:6px 12px;margin-left:0;font-size:13px;border:1px solid #ccd2da;
  background:#fff;border-radius:6px;cursor:pointer}
 #pcbox .cfb button.pri{background:#3a7bd5;border-color:#3a7bd5;color:#fff}
 #pcbox .cfb button.pri:hover{background:#2f6ac0}
@@ -2707,6 +2853,7 @@ html.dark .bar select{background:#232c37;border-color:#33404e;color:#cfe0f2}
   <div class="track"><div class="fill" id="opfill"></div></div>
   <div class="fn" id="opfn"></div>
   <div class="meta"><span id="opdir"></span><span id="optm"></span></div>
+  <div class="meta"><span id="opsize"></span><span id="opspd"></span></div>
 </div>
 <div id="pcbox"><div class="cf">
   <div class="cfh" id="pctitle">⚠️ The target folder already has items with these names</div>
@@ -2840,33 +2987,62 @@ function renderPaste(){
 const OE={box:document.getElementById('opbox'),t:document.getElementById('opt'),
  pct:document.getElementById('oppct'),fill:document.getElementById('opfill'),
  fn:document.getElementById('opfn'),dir:document.getElementById('opdir'),
- tm:document.getElementById('optm')};
+ tm:document.getElementById('optm'),size:document.getElementById('opsize'),
+ spd:document.getElementById('opspd')};
+let OP_POLL=null,OP_I=0,OP_TOTAL=0,OP_T0=0;
+function opSetPct(x){
+ x=Math.max(0,Math.min(100,x));
+ OE.pct.textContent=Math.floor(x)+'%';
+ OE.fill.style.transform='scaleX('+(x/100).toFixed(3)+')';
+}
 function opShow(mv,total){
  OE.box.classList.remove('done','err');OE.box.style.display='block';
  OE.t.textContent=(mv?'Moving ':'Copying ')+'0 / '+total;
- OE.pct.textContent='0%';OE.fill.style.transform='scaleX(0)';
+ opSetPct(0);
  OE.fn.textContent='';OE.dir.textContent='→ '+(P?'/'+P:'Root');OE.tm.textContent='';
+ OE.size.textContent='';OE.spd.textContent='';
+ OP_I=0;OP_TOTAL=total;OP_T0=Date.now();
 }
 function opProgress(mv,i,total,name,t0){
- let x=total?Math.min(100,i*100/total):0;
+ OP_I=i;OP_TOTAL=total;OP_T0=t0;
  OE.t.textContent=(mv?'Moving ':'Copying ')+i+' / '+total;
- OE.pct.textContent=(total?Math.floor(x):0)+'%';
- OE.fill.style.transform='scaleX('+(x/100).toFixed(3)+')';
+ opSetPct(total?i*100/total:0);
  OE.fn.textContent=name||'';
+ OE.size.textContent='';OE.spd.textContent='';
  OE.tm.textContent=((Date.now()-t0)/1000).toFixed(1)+' s';
 }
+function opPoll(){
+ if(!OP_TOTAL)return;
+ fetch('/api/hud/status',{cache:'no-store'}).then(function(r){return r.json()}).then(function(j){
+  if(!j||!j.ok||j.kind!=='local'||j.state!=='run')return;
+  let cur=(typeof j.pct==='number')?j.pct:0;
+  let y=OP_TOTAL?(((OP_I>0?OP_I-1:0)+cur/100)*100/OP_TOTAL):0;
+  opSetPct(y);
+  if(j.size)OE.size.textContent='Processed '+fmt(j.have||0)+' / '+fmt(j.size);
+  if(j.speed>512){
+   let sp='~ '+fmt(j.speed)+'/s';
+   if(j.eta!=null){let t=Number(j.eta);
+    sp+=' · ETA '+(t>=60?Math.floor(t/60)+'m '+Math.round(t%60)+'s':t.toFixed(1)+'s')}
+   OE.spd.textContent=sp;
+  }else OE.spd.textContent='Measuring speed…';
+  OE.tm.textContent=((Date.now()-OP_T0)/1000).toFixed(1)+' s';
+ }).catch(function(){});
+}
 function opDone(mv,total,bad,t0){
+ if(OP_POLL){clearInterval(OP_POLL);OP_POLL=null}
+ OP_TOTAL=0;
  let s=((Date.now()-t0)/1000).toFixed(1)+' s';
  if(bad){
   OE.box.classList.add('err');OE.fill.style.transform='scaleX(1)';
   OE.t.textContent=(mv?'Move':'Copy')+' did not finish everything';
-  OE.pct.textContent=bad+' failed';OE.fn.textContent='';OE.tm.textContent=s;
+  OE.pct.textContent=bad+' failed';OE.fn.textContent='';
  }else{
   OE.box.classList.add('done');OE.fill.style.transform='scaleX(1)';
   OE.t.textContent=(mv?'Moved ':'Copied ')+total+(total===1?' item':' items');
-  OE.pct.textContent='100%';OE.fn.textContent='';OE.tm.textContent=s;
+  OE.pct.textContent='100%';OE.fn.textContent='';
  }
- setTimeout(function(){OE.box.style.display='none'},2200);
+ OE.tm.textContent=s;OE.size.textContent='';OE.spd.textContent='';
+ setTimeout(function(){OE.box.style.display='none'},2600);
 }
 let PCFUN=null;
 function askPasteConflict(names){
@@ -2905,6 +3081,8 @@ function pasteClip(){
  function startPaste(mode,arr){
   let total=arr.length,i=0,bad=[],got='',t0=Date.now();
   opShow(mv,total);
+  if(OP_POLL)clearInterval(OP_POLL);
+  OP_POLL=setInterval(opPoll,450);
   if(total===1)st('Working: '+(mv?'move':'copy')+': '+nm+' … (a big folder takes a moment, do not close the page)');
   function step(){
    if(i>=total){
@@ -2917,7 +3095,7 @@ function pasteClip(){
     else if(total===1)st('Done: '+(mv?'move':'copy')+': '+(got||nm)+' ('+s+')'
       +((got&&got!==nm&&mode==='keep')?' - a name clash in the target, a number was added':''));
     else st('Done: '+(mv?'moved':'copied')+' '+total+' items ('+s+')');
-    setTimeout(refresh,1700);   /* leave the message up long enough to read */
+    setTimeout(function(){navTo(location.href,true)},1800);   /* refresh listing only; keep the done popup */
     return;
    }
    let p=arr[i],cur=names[list.indexOf(p)]||decodeURIComponent(p.split('/').pop());
@@ -2926,7 +3104,8 @@ function pasteClip(){
    if(total>1)st((mv?'Moving ':'Copying ')+i+' / '+total+' …');
    fetch('/'+(mv?'mv':'cp')+'?root='+encodeURIComponent(root)
      +'&toRoot='+encodeURIComponent(R)+'&p='+encodeURIComponent(p)
-     +'&to='+encodeURIComponent(to)+'&mode='+encodeURIComponent(mode))
+     +'&to='+encodeURIComponent(to)+'&mode='+encodeURIComponent(mode)
+     +'&bi='+i+'&bt='+total)
     .then(r=>r.json()).then(function(j){
      if(j&&j.ok){if(!j.skipped&&j.name){got=j.name}}
      else bad.push(decodeURIComponent(p));
@@ -3681,7 +3860,8 @@ document.addEventListener('drop',function(e){
 });
 /* ---------- browse while uploading: swap header/main only, XHR keeps running ---------- */
 function navTo(url,replace){
- fetch(url,{cache:'no-store'}).then(function(r){if(!r.ok)throw 0;return r.text()})
+ let fu=url;
+ fetch(url,{cache:'no-store'}).then(function(r){if(!r.ok)throw 0;fu=r.url||url;return r.text()})
   .then(function(t){
    let d=new DOMParser().parseFromString(t,'text/html');
    let nh=d.querySelector('header'),nm=d.querySelector('main');
@@ -3690,7 +3870,7 @@ function navTo(url,replace){
    ch.innerHTML=nh.innerHTML;cm.innerHTML=nm.innerHTML;
    /* fresh header/main: repaint the clipboard button and sleep guard from current state */
    renderPaste();renderAwake();renderTheme();renderQ();renderActs();touchAct();
-   try{let u=new URL(url,location.href);
+   try{let u=new URL(fu,location.href);
     R=u.searchParams.get('root')||R;P=u.searchParams.get('p')||'';
     document.getElementById('dropdir').textContent=P?'/'+P:'Root';
     if(replace)history.replaceState(null,'',u.href);else history.pushState(null,'',u.href);
@@ -3754,12 +3934,15 @@ rsMaybe();
 
 def render_index(root_key, rel, entries, msg="", app=False):
     roots_html = ""
+    qrel = urllib.parse.quote((rel or "").strip("/"))
     for k, lz, le, p in ROOTS:
         label = T(lz, le)
         if not os.path.isdir(p):
             label += T(" (未插入)", " (not inserted)")
         cls = " active" if k == root_key else ""
-        roots_html += '<a class="root%s" href="/?root=%s&p=">%s</a>' % (cls, k, html.escape(label))
+        # 切另一张卡时保留当前的相对目录；目标卡没有该目录时服务端会退到最近的上级
+        qs = "" if k == root_key else qrel
+        roots_html += '<a class="root%s" href="/?root=%s&p=%s">%s</a>' % (cls, k, qs, html.escape(label))
 
     parts = [x for x in rel.split("/") if x]
     crumbs = ['<a href="/?root=%s&p=">%s</a>' % (root_key, T("根目录", "Root"))]
@@ -3860,7 +4043,7 @@ def render_index(root_key, rel, entries, msg="", app=False):
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
-    server_version = "BananaFileManager/2.4"
+    server_version = "BananaFileManager/2.5"
     # 读超时：客户端宣称的长度比实际发的多时，别把线程吊死在那里
     timeout = 120
 
@@ -4229,11 +4412,23 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if mode not in ("keep", "replace", "skip"):
                 mode = "keep"
             try:
-                got = transfer(src, dst_dir, move=moving, mode=mode)
+                bi = int((q.get("bi") or ["0"])[0] or 0)
+                bt = int((q.get("bt") or ["0"])[0] or 0)
+            except ValueError:
+                bi, bt = 0, 0
+            to_rel = (q.get("to") or [""])[0]
+            job = _local_begin("move" if moving else "copy", root_key, rel, src,
+                               to_root, to_rel, bi, bt)
+            try:
+                got = transfer(src, dst_dir, move=moving, mode=mode,
+                               progress=lambda n: _local_progress(job, n))
             except Exception as e:
+                _local_finish(job, False)
                 return self._json({"ok": False, "error": str(e)}, 500)
             if got is None:
+                _local_finish(job, False)
                 return self._json({"ok": True, "skipped": True})
+            _local_finish(job, True)
             return self._json({"ok": True, "name": got})
 
         if u.path == "/upart":
@@ -4311,6 +4506,30 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if p is None:
                 root_key, rel = "card1", ""
                 p = real_path(root_key, rel)
+            if p is not None and not os.path.isdir(p):
+                # 切卡后目标卡没有原来的目录：退到最近的上级目录，并把地址改成规范路径
+                r2 = (rel or "").strip("/")
+                while r2:
+                    r2 = parent_rel(r2)
+                    q2 = real_path(root_key, r2)
+                    if q2 and os.path.isdir(q2):
+                        break
+                else:
+                    r2 = ""
+                q2 = real_path(root_key, r2)
+                if q2 and os.path.isdir(q2):
+                    params = {"root": root_key, "p": r2}
+                    if (q.get("lang") or [""])[0]:
+                        params["lang"] = q.get("lang")[0]
+                    if (q.get("app") or [""])[0]:
+                        params["app"] = q.get("app")[0]
+                    params["msg"] = T("这张卡里没有原来的目录，已打开最近的上级目录",
+                                      "That folder is not on this card; opened the nearest parent folder")
+                    self.send_response(302)
+                    self.send_header("Location", "/?" + urllib.parse.urlencode(params))
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
             if p is None or not os.path.isdir(p):
                 return self.send_error(404, "Directory not found")
             try:

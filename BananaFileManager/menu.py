@@ -825,8 +825,14 @@ def main():
         hd = hud if hud.get("state") in ("run", "paused") else None
         if hd:
             nm = fit(fsmall, hd.get("name", ""), 186)
-            hint = T("传输：%s %d%% · 下屏触摸可控制", "Transfer: %s %d%% · touch the lower HUD") % (
-                nm, int(round(float(hd.get("pct", 0)))))
+            if hd.get("kind") == "local":
+                verb = T("移动" if hd.get("op") == "move" else "复制",
+                         "move" if hd.get("op") == "move" else "copy")
+                hint = T("机内%s：%s %d%%", "Local %s: %s %d%%") % (
+                    verb, nm, int(round(float(hd.get("pct", 0)))))
+            else:
+                hint = T("传输：%s %d%% · 下屏触摸可控制", "Transfer: %s %d%% · touch the lower HUD") % (
+                    nm, int(round(float(hd.get("pct", 0)))))
         elif dual:
             hint = T("下屏 HUD：空闲显示时钟，传输时显示实时进度",
                      "Lower HUD: clock while idle, live progress while transferring")
@@ -873,12 +879,17 @@ def main():
     def _xfer_card(rect, box, text, fit, tw, h, now):
         P = PAL
         run = h.get("state") == "run"
+        local = h.get("kind") == "local"
+        op_move = h.get("op") == "move"
         pct = max(0.0, min(100.0, float(h.get("pct", 0.0))))
         accent = P["TEAL"] if run else P["GOLD"]
         # 状态标题 + 百分比
         box(44, 104, 552, 52, P["PANEL"], accent, 2)
-        text(fmed, (T("● 正在传输", "● Uploading") if run else T("● 已暂停", "● Paused")),
-             64, 116, accent)
+        if local:
+            head = T("● 正在移动", "● Moving") if op_move else T("● 正在复制", "● Copying")
+        else:
+            head = T("● 正在传输", "● Uploading") if run else T("● 已暂停", "● Paused")
+        text(fmed, head, 64, 116, accent)
         text(fbig, "%d%%" % int(round(pct)), 576, 111, accent, right=True)
         # 进度条
         box(64, 164, 512, 16, (26, 30, 46), P["EDGE"], 1)
@@ -889,8 +900,14 @@ def main():
         name = ((h.get("dir", "") + "/") if h.get("dir") else "") + (h.get("name", "") or "?")
         text(fmed, fit(fmed, name, 512), 64, 190, P["BODY"])
         # 大小 / 速度 / 剩余时间
-        text(fsmall, T("已传 %s / %s", "Sent %s / %s") % (
-            fmt_size(h.get("have", 0)), fmt_size(h.get("size", 0))), 64, 220, P["GRAY"])
+        if local:
+            size_l = (T("已移动 %s / %s", "Moved %s / %s") if op_move
+                      else T("已复制 %s / %s", "Copied %s / %s")) % (
+                fmt_size(h.get("have", 0)), fmt_size(h.get("size", 0)))
+        else:
+            size_l = T("已传 %s / %s", "Sent %s / %s") % (
+                fmt_size(h.get("have", 0)), fmt_size(h.get("size", 0)))
+        text(fsmall, size_l, 64, 220, P["GRAY"])
         if run:
             spd = float(h.get("speed", 0) or 0)
             if spd > 512:
@@ -902,8 +919,17 @@ def main():
         else:
             right = T("断点已保存", "Progress saved")
         text(fsmall, right, 576, 220, P["TEAL"] if run else P["GOLD"], right=True)
-        # 说明 / 浏览器连接状态
-        if run:
+        # 说明：机内复制/移动显示第几项，上传则显示浏览器连接状态
+        if local:
+            bi, bt = int(h.get("batch_i") or 0), int(h.get("batch_total") or 0)
+            verb = T("移动" if op_move else "复制", "move" if op_move else "copy")
+            if bt > 1 and 0 < bi <= bt:
+                hint = T("掌机内%s第 %d / %d 项 · 请稍候",
+                         "Internal %s %d / %d · please wait") % (verb, bi, bt)
+            else:
+                hint = T("掌机内%s中 · 完成后自动刷新",
+                         "Internal %s in progress · refreshes when done") % verb
+        elif run:
             n = int(h.get("runs", 1) or 1)
             hint = (T("共 %d 个传输任务", "%d transfers running") % n) if n > 1 else \
                 T("触摸按钮：暂停传输 / 取消传输", "Touch: pause / cancel transfer")
@@ -913,19 +939,25 @@ def main():
             hint = T("浏览器已断开 · 需在手机 / 电脑上重新选择文件",
                      "Browser disconnected · re-pick the file there to resume")
         text(fsmall, fit(fsmall, hint, 512), 64, 246, P["DIM"])
-        # 两个大触摸按钮：左 = 继续/暂停传输，右 = 取消传输（点两下确认）
-        if run:
-            box(44, 282, 268, 58, P["PANEL2"], P["GOLD"], 2)
-            text(fmed, T("暂停传输", "Pause"), 178, 296, P["GOLD"], center=True)
+        # 两个大触摸按钮（机内复制 / 移动由网页发起，掌机只显示进度）
+        if not local:
+            if run:
+                box(44, 282, 268, 58, P["PANEL2"], P["GOLD"], 2)
+                text(fmed, T("暂停传输", "Pause"), 178, 296, P["GOLD"], center=True)
+            else:
+                box(44, 282, 268, 58, P["TEAL_D"], P["GREEN"], 2)
+                text(fmed, T("继续传输", "Resume"), 178, 296, P["GREEN"], center=True)
+            if now < cancel_arm_until:
+                box(328, 282, 268, 58, P["RED"], P["RED"], 2)
+                text(fmed, T("确认取消？", "Confirm cancel?"), 462, 296, P["INK"], center=True)
+            else:
+                box(328, 282, 268, 58, P["PANEL2"], P["RED"], 2)
+                text(fmed, T("取消传输", "Cancel"), 462, 296, P["RED"], center=True)
         else:
-            box(44, 282, 268, 58, P["TEAL_D"], P["GREEN"], 2)
-            text(fmed, T("继续传输", "Resume"), 178, 296, P["GREEN"], center=True)
-        if now < cancel_arm_until:
-            box(328, 282, 268, 58, P["RED"], P["RED"], 2)
-            text(fmed, T("确认取消？", "Confirm cancel?"), 462, 296, P["INK"], center=True)
-        else:
-            box(328, 282, 268, 58, P["PANEL2"], P["RED"], 2)
-            text(fmed, T("取消传输", "Cancel"), 462, 296, P["RED"], center=True)
+            box(44, 282, 512, 58, P["PANEL2"], P["TEAL_D"], 1)
+            text(fsmall, fit(fsmall, T("掌机内复制 / 移动中，取消请回到网页操作",
+                                       "Running inside the handheld; cancel from the web page"), 480),
+                 320, 304, P["DIM"], center=True)
 
     def _draw_bottom(T_, now):
         rect, box, text, fit, tw = T_
@@ -993,7 +1025,8 @@ def main():
         note_activity(now)
         if dual and wid == bottom_wid:
             hs = hud.get("state", "idle") if isinstance(hud, dict) else "idle"
-            if hs in ("run", "paused") and 282 <= ly <= 340:
+            if (hs in ("run", "paused") and hud.get("kind") != "local"
+                    and 282 <= ly <= 340):
                 if 44 <= lx <= 312:
                     if hs == "paused":
                         perform_hud("resume")
@@ -1106,7 +1139,9 @@ def main():
                 modal, hs,
                 (int(round(float(hud.get("pct", 0)))), int(hud.get("have", 0)),
                  int(float(hud.get("speed", 0)) // 65536), hud.get("name", ""),
-                 bool(hud.get("browser")), hud.get("runs", 0)) if hs in ("run", "paused") else None,
+                 bool(hud.get("browser")), hud.get("runs", 0),
+                 hud.get("kind"), hud.get("op"), hud.get("dir"),
+                 hud.get("batch_i"), hud.get("batch_total")) if hs in ("run", "paused") else None,
                 (dn.get("name"), dn.get("size")) if dn else None,
                 toast_text if now < toast_until else "",
                 now < cancel_arm_until,

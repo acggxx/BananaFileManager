@@ -1,4 +1,4 @@
-BananaFileManager 2.4 —— 直接放根目录版（中英双语）
+BananaFileManager 2.5 —— 直接放根目录版（中英双语）
 =====================================================
 
 这个压缩包解压后原样放进掌机存储卡的数据分区根目录（就是能看到 roms/ 目录的那一层，
@@ -38,6 +38,14 @@ Open http://<handheld-ip>:8080/ on any phone or computer on the same Wi-Fi
 certificate once). No login by default. The UI follows the system language;
 the 🌐 button in the page header switches Chinese / English at any time.
 In the menu: A = start/stop the server, Y = sleep guard on/off, B = exit.
+
+2.5 新增：实机修复机内复制 / 移动体验
+----------------------------------------
+  * 进度浮窗更完整：自适应窄屏宽度、长文件名与目标路径自动换行不截断，新增
+    已处理字节 / 总大小、速度与剩余时间；完成后保留 2.6 秒再收起。
+  * 掌机下屏 HUD 现在也会显示机内复制 / 移动的实时进度（正在复制 / 移动、文件名、
+    百分比、已处理大小、速度、剩余时间、第几项），不占用上传通道。
+  * 卡1 / 卡2 切换时保留当前相对目录；目标卡没有该目录时自动退到最近的上级目录并提示。
 
 2.4 新增：机内复制 / 移动的进度浮窗与覆盖询问
 ------------------------------------------------

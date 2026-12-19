@@ -1616,6 +1616,7 @@ html.dark .bar select{background:#232c37;border-color:#33404e;color:#cfe0f2}
 <input id="ud" type="file" multiple webkitdirectory directory style="display:none" onchange="uploadDir(this)"></span>@@BKBTNS@@<span class="upbtns"><button onclick="document.getElementById('ur').click()" title="按游戏后缀自动归类到 roms/<机种>/ 目录">🎮 智能传游戏</button><input id="ur" type="file" multiple style="display:none" onchange="uploadRom(this)"></span>
 <input id="nd" placeholder="新文件夹名"><button onclick="mkdir()">新建文件夹</button>
 <button id="paste" class="off" disabled onclick="pasteClip()" title="先点某个文件的「复制」或「移动」">📋 粘贴</button>
+<button id="clipx" style="display:none" onclick="clipClear()" title="取消这次复制 / 移动并清空剪贴板">✕ 取消</button>
 <span id="st"></span></div>
 <div class="bar sbar">
 <input id="sq" placeholder="🔍 搜索文件名…（含子目录）" autocomplete="off"
@@ -1770,6 +1771,11 @@ let CLIP=null,PASTE_BUSY=false;
 function clipLoad(){try{let s=localStorage.getItem(CKEY);return s?JSON.parse(s):null}catch(e){return null}}
 function clipStore(o){try{
  if(o)localStorage.setItem(CKEY,JSON.stringify(o));else localStorage.removeItem(CKEY)}catch(e){}}
+function clipClear(){
+ if(!CLIP)return;
+ let mv=CLIP.mode==='move';
+ CLIP=null;clipStore(null);renderPaste();
+ st(mv?'已取消移动':'已取消复制')}
 function clipSel(mode,p){
  clipStore(CLIP={mode:mode,root:R,p:p,name:decodeURIComponent(p).split('/').pop(),ts:Date.now()});
  renderPaste();touchAct();
@@ -1777,8 +1783,11 @@ function clipSel(mode,p){
 function clipList(){return (CLIP&&(CLIP.paths||(CLIP.p?[CLIP.p]:[])))||[]}
 function renderPaste(){
  let b=document.getElementById('paste'),i=document.getElementById('clipinfo'),m=document.getElementById('mpaste');
+ let x=document.getElementById('clipx');
  if(!b)return;
  let has=clipList().length>0;
+ if(x){x.style.display=has?'':'none';
+  if(has)x.textContent=CLIP.mode==='move'?'✕ 取消移动':'✕ 取消复制'}
  if(has){
   b.disabled=false;b.classList.remove('off');
   b.textContent=(CLIP.mode==='move')?'📋 粘贴（移动）':'📋 粘贴';
@@ -3107,6 +3116,7 @@ html.dark .bar select{background:#232c37;border-color:#33404e;color:#cfe0f2}
 <input id="ud" type="file" multiple webkitdirectory directory style="display:none" onchange="uploadDir(this)"></span>@@BKBTNS@@<span class="upbtns"><button onclick="document.getElementById('ur').click()" title="Auto-sort ROMs into roms/<system>/ by extension">🎮 Smart ROM</button><input id="ur" type="file" multiple style="display:none" onchange="uploadRom(this)"></span>
 <input id="nd" placeholder="New folder name"><button onclick="mkdir()">New folder</button>
 <button id="paste" class="off" disabled onclick="pasteClip()" title="Pick Copy or Move on a file first">📋 Paste</button>
+<button id="clipx" style="display:none" onclick="clipClear()" title="Cancel this copy / move and clear the clipboard">✕ Cancel</button>
 <span id="st"></span></div>
 <div class="bar sbar">
 <input id="sq" placeholder="🔍 Search file names… (all subdirs)" autocomplete="off"
@@ -3261,6 +3271,11 @@ let CLIP=null,PASTE_BUSY=false;
 function clipLoad(){try{let s=localStorage.getItem(CKEY);return s?JSON.parse(s):null}catch(e){return null}}
 function clipStore(o){try{
  if(o)localStorage.setItem(CKEY,JSON.stringify(o));else localStorage.removeItem(CKEY)}catch(e){}}
+function clipClear(){
+ if(!CLIP)return;
+ let mv=CLIP.mode==='move';
+ CLIP=null;clipStore(null);renderPaste();
+ st(mv?'Move cancelled':'Copy cancelled')}
 function clipSel(mode,p){
  clipStore(CLIP={mode:mode,root:R,p:p,name:decodeURIComponent(p).split('/').pop(),ts:Date.now()});
  renderPaste();touchAct();
@@ -3268,8 +3283,11 @@ function clipSel(mode,p){
 function clipList(){return (CLIP&&(CLIP.paths||(CLIP.p?[CLIP.p]:[])))||[]}
 function renderPaste(){
  let b=document.getElementById('paste'),i=document.getElementById('clipinfo'),m=document.getElementById('mpaste');
+ let x=document.getElementById('clipx');
  if(!b)return;
  let has=clipList().length>0;
+ if(x){x.style.display=has?'':'none';
+  if(has)x.textContent=CLIP.mode==='move'?'✕ Cancel move':'✕ Cancel copy'}
  if(has){
   b.disabled=false;b.classList.remove('off');
   b.textContent=(CLIP.mode==='move')?'📋 Paste (move)':'📋 Paste';

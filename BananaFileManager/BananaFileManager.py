@@ -1613,7 +1613,7 @@ html.dark .bar select{background:#232c37;border-color:#33404e;color:#cfe0f2}
 <div class="bar"><span class="upbtns"><button onclick="document.getElementById('u').click()">⬆ 上传文件</button>
 <input id="u" type="file" multiple style="display:none" onchange="upload(this)">
 <button onclick="document.getElementById('ud').click()">📁 上传文件夹</button>
-<input id="ud" type="file" multiple webkitdirectory directory style="display:none" onchange="uploadDir(this)"><button onclick="document.getElementById('ur').click()" title="按游戏后缀自动归类到 roms/<机种>/ 目录">🎮 智能传游戏</button><input id="ur" type="file" multiple style="display:none" onchange="uploadRom(this)"></span>
+<input id="ud" type="file" multiple webkitdirectory directory style="display:none" onchange="uploadDir(this)"></span>@@BKBTNS@@<span class="upbtns"><button onclick="document.getElementById('ur').click()" title="按游戏后缀自动归类到 roms/<机种>/ 目录">🎮 智能传游戏</button><input id="ur" type="file" multiple style="display:none" onchange="uploadRom(this)"></span>
 <input id="nd" placeholder="新文件夹名"><button onclick="mkdir()">新建文件夹</button>
 <button id="paste" class="off" disabled onclick="pasteClip()" title="先点某个文件的「复制」或「移动」">📋 粘贴</button>
 <span id="clipinfo" class="clipinfo"></span>
@@ -3105,7 +3105,7 @@ html.dark .bar select{background:#232c37;border-color:#33404e;color:#cfe0f2}
 <div class="bar"><span class="upbtns"><button onclick="document.getElementById('u').click()">⬆ Upload files</button>
 <input id="u" type="file" multiple style="display:none" onchange="upload(this)">
 <button onclick="document.getElementById('ud').click()">📁 Upload folder</button>
-<input id="ud" type="file" multiple webkitdirectory directory style="display:none" onchange="uploadDir(this)"><button onclick="document.getElementById('ur').click()" title="Auto-sort ROMs into roms/<system>/ by extension">🎮 Smart ROM</button><input id="ur" type="file" multiple style="display:none" onchange="uploadRom(this)"></span>
+<input id="ud" type="file" multiple webkitdirectory directory style="display:none" onchange="uploadDir(this)"></span>@@BKBTNS@@<span class="upbtns"><button onclick="document.getElementById('ur').click()" title="Auto-sort ROMs into roms/<system>/ by extension">🎮 Smart ROM</button><input id="ur" type="file" multiple style="display:none" onchange="uploadRom(this)"></span>
 <input id="nd" placeholder="New folder name"><button onclick="mkdir()">New folder</button>
 <button id="paste" class="off" disabled onclick="pasteClip()" title="Pick Copy or Move on a file first">📋 Paste</button>
 <span id="clipinfo" class="clipinfo"></span>
@@ -4647,8 +4647,8 @@ def render_index(root_key, rel, entries, msg="", app=False):
                % (root_key, urllib.parse.quote(rel), "zh" if en else "en",
                   T("切换到英文界面", "Switch to Chinese"),
                   T("English", "中文")))
-    bk_btns = ('<button class="wk" id="bkb" onclick="bkOpen(\'exp\')" title="%s">💾 %s</button>'
-               '<button class="wk" id="bki" onclick="bkOpen(\'imp\')" title="%s">📥 %s</button>'
+    bk_btns = ('<button id="bkb" onclick="bkOpen(\'exp\')" title="%s">💾 %s</button>'
+               '<button id="bki" onclick="bkOpen(\'imp\')" title="%s">📥 %s</button>'
                % (T("一键备份配置：选择卡和内容，打包成 zip 下载",
                     "One-click backup: choose a card and what to pack into a zip"),
                   T("备份配置", "Backup"),
@@ -4665,7 +4665,8 @@ def render_index(root_key, rel, entries, msg="", app=False):
                .replace("@@MAXUP@@", human_size(MAX_UPLOAD))
                .replace("@@ADDRS@@", addr_html)
                .replace("@@SHARE@@", "" if app else share_html)
-               .replace("@@LANGSW@@", lang_sw + bk_btns)
+               .replace("@@LANGSW@@", lang_sw)
+               .replace("@@BKBTNS@@", bk_btns)
                .replace("@@ROOTJS@@", json.dumps(root_key))
                .replace("@@PATHJS@@", json.dumps(rel))
                .replace("</body></html>", backup_ui_html() + "</body></html>"))

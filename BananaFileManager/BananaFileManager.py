@@ -153,11 +153,11 @@ def _xfer_drop(s):
 
 
 def _xfer_finish(dest):
+    """单个文件收尾（重命名 .part）：只清理进度会话，不再弹 HUD「传输完成」。
+    文件夹 / 多文件上传时每个文件都会走这里；由前端在整个上传队列全部成功传完后
+    调 /upfinished 统一闪一次完成。"""
     with XFER_LOCK:
-        s = XFER.pop(dest, None)
-        if s:
-            XFER_DONE.update({"t": time.time(), "name": s.get("name", os.path.basename(dest)),
-                              "size": s.get("size", 0)})
+        XFER.pop(dest, None)
 
 
 # ---------- 机内复制 / 移动的实时进度（网页浮窗 + 掌机下屏 HUD 共用） ----------
@@ -2656,7 +2656,7 @@ function pump(){
   if(!Q.some(function(x){return x.state!=='done'}))finishAll();
   return}
  RUN=t;t.state='run';UPLOADING=true;
- if(!SUM)SUM={tasks:0,files:0,bytes:0,fail:0,skip:0,cancel:0};
+ if(!SUM)SUM={tasks:0,files:0,bytes:0,fail:0,skip:0,cancel:0,last:''};
  UB.style.display='block';UB.classList.remove('done');
  renderQ();renderActs();
  upUI({title:'上传中 0/'+t.files.length,pct:t.total?taskBytes(t)/t.total*100:0,
@@ -2670,6 +2670,7 @@ function finishAll(){
  if(!SUM||!SUM.tasks){UB.style.display='none';SUM=null;renderActs();return}
  let s=SUM;SUM=null;
  if(s.cancel){UB.style.display='none';renderActs();return}
+ if(!s.fail){try{fetch('/upfinished?root='+encodeURIComponent(R)+'&n='+encodeURIComponent(s.last||'')+'&s='+Math.round(s.bytes||0),{keepalive:true}).catch(function(){})}catch(e){}}
  UB.classList.add('done');renderActs();
  upUI({title:'全部完成',pct:100,fn:s.fail?(s.fail+' 个文件失败'):'',dir:'',
       size:fmt(s.bytes)+' / '+fmt(s.bytes),spd:'',eta:'',
@@ -2849,12 +2850,12 @@ function runTask(t){
     let r=await upFile(x,t,ctx,mode);
     if(t.state!=='run')break;
     if(r&&r.canceled){doCancelAll();return}
-    if(r.ok){if(r.name&&snaps[sd])snaps[sd].add(r.name.toLowerCase())}
+    if(r.ok){if(r.name&&snaps[sd])snaps[sd].add(r.name.toLowerCase());if(SUM)SUM.last=r.name||x.name}
     else{t.fail.push(x.name);if(SUM)SUM.fail++;ctx.loaded=0;
      upUI({title:'上传出错：'+r.error,pct:t.total?taskBytes(t)/t.total*100:0});
      await new Promise(s=>setTimeout(s,800))}
    }
-  }catch(e){t.fail.push('异常：'+e)}
+  }catch(e){t.fail.push('异常：'+e);if(SUM)SUM.fail++}
   ctx.stop();
   if(t.state==='pause'){
    renderActs();
@@ -4313,7 +4314,7 @@ function pump(){
   if(!Q.some(function(x){return x.state!=='done'}))finishAll();
   return}
  RUN=t;t.state='run';UPLOADING=true;
- if(!SUM)SUM={tasks:0,files:0,bytes:0,fail:0,skip:0,cancel:0};
+ if(!SUM)SUM={tasks:0,files:0,bytes:0,fail:0,skip:0,cancel:0,last:''};
  UB.style.display='block';UB.classList.remove('done');
  renderQ();renderActs();
  upUI({title:'Uploading 0/'+t.files.length,pct:t.total?taskBytes(t)/t.total*100:0,
@@ -4327,6 +4328,7 @@ function finishAll(){
  if(!SUM||!SUM.tasks){UB.style.display='none';SUM=null;renderActs();return}
  let s=SUM;SUM=null;
  if(s.cancel){UB.style.display='none';renderActs();return}
+ if(!s.fail){try{fetch('/upfinished?root='+encodeURIComponent(R)+'&n='+encodeURIComponent(s.last||'')+'&s='+Math.round(s.bytes||0),{keepalive:true}).catch(function(){})}catch(e){}}
  UB.classList.add('done');renderActs();
  upUI({title:'All done',pct:100,fn:s.fail?(s.fail+' file(s) failed'):'',dir:'',
       size:fmt(s.bytes)+' / '+fmt(s.bytes),spd:'',eta:'',
@@ -4507,12 +4509,12 @@ function runTask(t){
     let r=await upFile(x,t,ctx,mode);
     if(t.state!=='run')break;
     if(r&&r.canceled){doCancelAll();return}
-    if(r.ok){if(r.name&&snaps[sd])snaps[sd].add(r.name.toLowerCase())}
+    if(r.ok){if(r.name&&snaps[sd])snaps[sd].add(r.name.toLowerCase());if(SUM)SUM.last=r.name||x.name}
     else{t.fail.push(x.name);if(SUM)SUM.fail++;ctx.loaded=0;
      upUI({title:'Upload error: '+r.error,pct:t.total?taskBytes(t)/t.total*100:0});
      await new Promise(s=>setTimeout(s,800))}
    }
-  }catch(e){t.fail.push('Exception: '+e)}
+  }catch(e){t.fail.push('Exception: '+e);if(SUM)SUM.fail++}
   ctx.stop();
   if(t.state==='pause'){
    renderActs();
@@ -4887,7 +4889,7 @@ def backup_ui_html():
                      "Restore this backup onto %s? Files with the same name will be overwritten. Continue?"),
         "confirm2": T("将把选中的 %d 项导入到 %s 的根目录，同名文件会被覆盖，继续吗？",
                       "Restore the %d selected item(s) onto %s? Files with the same name will be overwritten. Continue?"),
-        "uploading": T("上传中…", "Uploading…"),
+        "uploading": T("正在上传备份…", "Uploading backup…"),
         "extracting": T("上传完成，正在解压导入…", "Uploaded; extracting…"),
         "done": T("导入完成：%d 个文件（%s）", "Restore complete: %d files (%s)"),
         "skipped": T("，跳过 %d 项", ", skipped %d"),
@@ -4896,6 +4898,18 @@ def backup_ui_html():
                  "Selected content is about %s; packaging and downloading may take a while. Continue?"),
         "card1": T("卡1 /data", "Card 1 /data"),
         "card2": T("卡2 /run/sd2", "Card 2 /run/sd2"),
+        "gmeta": {
+            "roms": [T("游戏 ROM（可按机种选）", "Game ROMs (pick systems)"),
+                     T("只导入勾选的机种", "only ticked systems are restored")],
+            "cheats": [T("金手指", "Cheats"),
+                       T("金手指数据库 / 配置", "cheat databases / config")],
+            "shaders": [T("着色器（Shader）", "Shaders"),
+                        T("画面滤镜 / 着色器配置", "shader / filter presets")],
+            "store": [T("商店与应用（store）", "Store & apps (store)"),
+                      T("应用、目录、图标与商店数据", "apps, catalog, icons and store data")],
+            "saves": [T("存档与即时存档", "Saves & save states"),
+                      T("存档、即时存档及相关目录", "saves, save states and related folders")],
+        },
     }
     title = T("💾 配置备份与导入", "💾 Config backup &amp; restore")
     close_t = T("关闭", "Close")
@@ -5122,7 +5136,7 @@ function imSumSync(){
 function imRender(j,f){
  const sel=new Set();
  (j.groups||[]).forEach(function(g){g.items.forEach(function(i){sel.add(i.path)})});
- IMSTATE={id:j.id,groups:j.groups||[],sel:sel,manifest:j.manifest||null};
+ IMSTATE={id:j.id,local:!!j.local,groups:j.groups||[],sel:sel,manifest:j.manifest||null};
  $('imInfo').textContent=f.name+' \u00b7 '+bkFmt(f.size)
   +((j.manifest&&j.manifest.created)?(' \u00b7 '+BKT.from.replace('%s',j.manifest.created)):'');
  if(!IMSTATE.groups.length){
@@ -5154,6 +5168,149 @@ window.imPickItem=function(el){
  if(el.checked)IMSTATE.sel.add(el.dataset.p); else IMSTATE.sel.delete(el.dataset.p);
  imSumSync();
 };
+/* 本地解析 zip 中央目录：选完文件马上出勾选列表，不用先把 200MB+ 传上掌机；
+   解析不了（损坏 / 特殊 zip）再退回上传让服务端解析校验。 */
+const BKIMPORT_TOP={roms:1,store:1,saves:1,states:1,saves_ra:1,states_ra:1,save:1,save_nnddss:1,drastic:1,bananads:1,banana:1,retroarch:1,superdrastic:1,cheats:1,shaders:1,anbernic:1};
+function bkClassify(parts){
+ const top=parts[0],lowTop=top.toLowerCase();
+ if(lowTop==='roms'){
+  if(parts.length>=2)return ['roms',top+'/'+parts[1],parts[1]];
+  return ['roms',top,top];
+ }
+ const sec=parts.length>=2?parts[1]:'',lowSec=sec.toLowerCase();
+ const nested=(top==='banana'||top==='bananads'||top==='drastic'||top==='retroarch'||top==='anbernic'||top==='superdrastic')?top:'';
+ if(lowTop.indexOf('cheat')>=0||(nested&&(lowSec.indexOf('cheat')>=0||(top==='drastic'&&lowSec==='usrcheat.dat')))){
+  const item=(nested&&sec)?(top+'/'+sec):top;
+  return ['cheats',item,item];
+ }
+ if(lowTop.indexOf('shader')>=0||((nested==='banana'||nested==='retroarch'||nested==='drastic'||nested==='anbernic')&&lowSec.indexOf('shader')>=0)){
+  const item=(nested&&sec)?(top+'/'+sec):top;
+  return ['shaders',item,item];
+ }
+ if(lowTop==='store')return ['store',top,top];
+ if(nested&&sec){const item=top+'/'+sec;return ['saves',item,item]}
+ return ['saves',top,top];
+}
+function bkReadBlob(b){
+ return new Promise(function(res,rej){
+  const fr=new FileReader();
+  fr.onload=function(){res(new Uint8Array(fr.result))};
+  fr.onerror=function(){rej(new Error('read'))};
+  fr.readAsArrayBuffer(b);
+ });
+}
+async function zipPreviewLocal(file){
+ const size=file.size;
+ if(size<22)throw new Error('bad');
+ const tailLen=Math.min(size,65557),tailBase=size-tailLen;
+ const tail=await bkReadBlob(file.slice(tailBase,size));
+ let eo=-1;
+ for(let i=tail.length-22;i>=0;i--){
+  if(tail[i]===0x50&&tail[i+1]===0x4b&&tail[i+2]===0x05&&tail[i+3]===0x06){eo=i;break}
+ }
+ if(eo<0)throw new Error('eocd');
+ const tv=new DataView(tail.buffer,tail.byteOffset,tail.byteLength);
+ let total=tv.getUint16(eo+10,true),cdSize=tv.getUint32(eo+12,true),cdOff=tv.getUint32(eo+16,true);
+ if(total===0xffff||cdSize===0xffffffff||cdOff===0xffffffff){
+  if(eo>=20&&tail[eo-20]===0x50&&tail[eo-19]===0x4b&&tail[eo-18]===0x06&&tail[eo-17]===0x07){
+   const lo=new DataView(tail.buffer,tail.byteOffset+eo-20,20);
+   const zoff=Number(lo.getBigUint64(8,true));
+   if(zoff>=0&&zoff+56<=size){
+    const z=await bkReadBlob(file.slice(zoff,zoff+56));
+    const zv=new DataView(z.buffer,z.byteOffset,z.byteLength);
+    if(zv.getUint32(0,true)===0x06064b50){
+     total=Number(zv.getBigUint64(32,true));
+     cdSize=Number(zv.getBigUint64(40,true));
+     cdOff=Number(zv.getBigUint64(48,true));
+    }
+   }
+  }
+ }
+ if(cdOff<0||cdSize<0||cdOff+cdSize>size)throw new Error('cd');
+ const cd=await bkReadBlob(file.slice(cdOff,cdOff+cdSize));
+ const cv=new DataView(cd.buffer,cd.byteOffset,cd.byteLength);
+ const dec=new TextDecoder('utf-8');
+ const groups={roms:{},cheats:{},shaders:{},store:{},saves:{}};
+ let files=0,bytes=0,p=0,seen=0,minfo=null;
+ while(p+46<=cd.length&&(!total||seen<total)){
+  if(cv.getUint32(p,true)!==0x02014b50)break;
+  let comp=cv.getUint32(p+20,true),usz=cv.getUint32(p+24,true),lho=cv.getUint32(p+42,true);
+  const method=cv.getUint16(p+10,true);
+  const nl=cv.getUint16(p+28,true),el=cv.getUint16(p+30,true),cl=cv.getUint16(p+32,true);
+  const raw=dec.decode(cd.subarray(p+46,p+46+nl));
+  if(usz===0xffffffff||comp===0xffffffff||lho===0xffffffff){
+   let ep=p+46+nl,eend=ep+el;
+   while(ep+4<=eend){
+    const eid=cv.getUint16(ep,true),esz=cv.getUint16(ep+2,true),q=ep+4;
+    if(eid===0x0001){
+     if(usz===0xffffffff&&q+8<=ep+4+esz){usz=Number(cv.getBigUint64(q,true));q+=8}
+     if(comp===0xffffffff&&q+8<=ep+4+esz){comp=Number(cv.getBigUint64(q,true));q+=8}
+     if(lho===0xffffffff&&q+8<=ep+4+esz){lho=Number(cv.getBigUint64(q,true));q+=8}
+     break;
+    }
+    ep=q+esz;
+   }
+  }
+  p+=46+nl+el+cl;seen++;
+  const norm=(raw||'').replace(/\\/g,'/');
+  const dir=norm.slice(-1)==='/';
+  const parts=norm.split('/').filter(function(x){return x!==''&&x!=='.'});
+  if(parts.length===1&&parts[0].toLowerCase()==='banana-backup.json'&&!dir){minfo={lho:lho,method:method,comp:comp,usz:usz};continue}
+  if(!parts.length||parts.indexOf('..')>=0||dir)continue;
+  if(!BKIMPORT_TOP[parts[0].toLowerCase()])continue;
+  const c=bkClassify(parts),gid=c[0],item=c[1],nm=c[2];
+  const rec=groups[gid][item]||(groups[gid][item]={path:item,name:nm,size:0,files:0});
+  const sz=Math.max(0,usz||0);
+  rec.size+=sz;rec.files++;files++;bytes+=sz;
+ }
+ const order=['roms','cheats','shaders','store','saves'],out=[];
+ order.forEach(function(gid){
+  const items=Object.keys(groups[gid]).map(function(k){return groups[gid][k]});
+  if(!items.length)return;
+  if(gid==='roms')items.sort(function(a,b){const x=a.name.toLowerCase(),y=b.name.toLowerCase();return b.size-a.size||(x<y?-1:x>y?1:0)});
+  else items.sort(function(a,b){const x=a.path.toLowerCase(),y=b.path.toLowerCase();return x<y?-1:x>y?1:0});
+  const meta=(BKT.gmeta&&BKT.gmeta[gid])||[gid,''];
+  out.push({id:gid,label:meta[0],desc:meta[1]||'',items:items});
+ });
+ let manifest=null;
+ if(minfo&&minfo.lho>=0&&minfo.usz<=1048576){
+  try{
+   const lh=await bkReadBlob(file.slice(minfo.lho,minfo.lho+30));
+   const lv=new DataView(lh.buffer,lh.byteOffset,lh.byteLength);
+   if(lv.getUint32(0,true)===0x04034b50){
+    const nlen=lv.getUint16(26,true),xlen=lv.getUint16(28,true);
+    const start=minfo.lho+30+nlen+xlen;
+    if(start+minfo.comp<=size){
+     let buf=await bkReadBlob(file.slice(start,start+minfo.comp));
+     if(minfo.method===8){
+      const ab=await new Response(new Blob([buf]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer();
+      buf=new Uint8Array(ab);
+     }else if(minfo.method!==0)throw new Error('method');
+     manifest=JSON.parse(new TextDecoder('utf-8').decode(buf));
+    }
+   }
+  }catch(e){manifest=null}
+ }
+ return {groups:out,files:files,bytes:bytes,manifest:manifest};
+}
+function imUploadInspect(f,onProg){
+ return new Promise(function(resolve,reject){
+  const xhr=new XMLHttpRequest();
+  xhr.open('POST','/api/restore/inspect');
+  xhr.setRequestHeader('Content-Type','application/zip');
+  if(onProg)xhr.upload.onprogress=function(e){
+   if(e.lengthComputable&&e.total>0)onProg(Math.min(100,Math.floor(e.loaded*100/e.total)));
+  };
+  xhr.onload=function(){
+   let j=null;try{j=JSON.parse(xhr.responseText)}catch(e){}
+   if(!j||!j.ok){reject({j:j,status:xhr.status});return}
+   resolve(j);
+  };
+  xhr.onerror=function(){reject({net:true,status:0})};
+  xhr.onabort=function(){reject({net:true,status:0})};
+  xhr.send(f);
+ });
+}
 window.imPick=function(){
  const f=$('imFile').files&&$('imFile').files[0];
  const my=++IMPREQ;
@@ -5166,50 +5323,32 @@ window.imPick=function(){
  $('imInfo').textContent=f.name+' \u00b7 '+bkFmt(f.size);
  $('imGo').disabled=true;
  imMsg(BKT.reading);
- const xhr=new XMLHttpRequest();
- xhr.open('POST','/api/restore/inspect');
- xhr.setRequestHeader('Content-Type','application/zip');
- $('imBarWrap').classList.add('on');
- xhr.upload.onprogress=function(e){
-  if(e.lengthComputable&&e.total>0){
-   const p=Math.min(100,Math.floor(e.loaded*100/e.total));
+ zipPreviewLocal(f).then(function(j){
+  if(my!==IMPREQ)return;
+  imRender({id:null,local:true,groups:j.groups,manifest:j.manifest||null},f);
+ }).catch(function(){
+  if(my!==IMPREQ)return;
+  $('imBarWrap').classList.add('on'); $('imBar').style.width='0%';
+  imUploadInspect(f,function(p){
+   if(my!==IMPREQ)return;
    $('imBar').style.width=p+'%';
    imMsg(BKT.reading+' '+p+'%');
-  }
- };
- xhr.upload.onload=function(){$('imBar').style.width='100%'; imMsg(BKT.reading)};
- xhr.onload=function(){
-  if(my!==IMPREQ)return;
-  $('imBarWrap').classList.remove('on');
-  let j=null; try{j=JSON.parse(xhr.responseText)}catch(e){}
-  if(!j||!j.ok){
-   const m=(j&&j.error)||(BKT.err+' HTTP '+xhr.status);
+  }).then(function(j){
+   if(my!==IMPREQ)return;
+   $('imBarWrap').classList.remove('on');
+   imRender(j,f);
+  }).catch(function(e){
+   if(my!==IMPREQ)return;
+   $('imBarWrap').classList.remove('on');
+   const m=(e&&e.j&&e.j.error)||(e&&e.net?BKT.net:(BKT.err+' HTTP '+((e&&e.status)||0)));
    IMPFILE=null; imMsg(''); imRes(m,true); $('imGo').disabled=true;
-   try{if(typeof st==='function')st(m)}catch(e){}
-   return;
-  }
-  imRender(j,f);
- };
- xhr.onerror=function(){
-  if(my!==IMPREQ)return;
-  $('imBarWrap').classList.remove('on');
-  IMPFILE=null; imMsg(''); imRes(BKT.net,true); $('imGo').disabled=true;
-  try{if(typeof st==='function')st(BKT.net)}catch(e){}
- };
- xhr.send(f);
+   try{if(typeof st==='function')st(m)}catch(x){}
+  });
+ });
 };
-window.imStart=function(){
- if(IMBUSY)return;
- if(!IMPFILE||!IMSTATE){imMsg(BKT.noFile);return}
- const paths=Array.from(IMSTATE.sel);
- if(!paths.length){imMsg(BKT.pickSome);return}
- const root=$('imRoot').value;
- const label=(root==='card2'?BKT.card2:BKT.card1);
- if(!window.confirm(BKT.confirm2.replace('%d',paths.length).replace('%s',label)))return;
- IMBUSY=true; $('imGo').disabled=true; $('imRes').textContent=''; $('imRes').className='bkres';
- $('imBarWrap').classList.add('on'); $('imBar').style.width='100%';
+function imRestore(id,paths,root){
  imMsg(BKT.extracting);
- let u='/api/restore?root='+encodeURIComponent(root)+'&id='+encodeURIComponent(IMSTATE.id);
+ let u='/api/restore?root='+encodeURIComponent(root)+'&id='+encodeURIComponent(id);
  paths.forEach(function(p){u+='&p='+encodeURIComponent(p)});
  fetch(u,{method:'POST'})
   .then(function(r){return r.json()})
@@ -5241,6 +5380,37 @@ window.imStart=function(){
    imMsg(''); imRes(BKT.net,true);
    try{if(typeof st==='function')st(BKT.net)}catch(e){}
   });
+}
+window.imStart=function(){
+ if(IMBUSY)return;
+ if(!IMPFILE||!IMSTATE){imMsg(BKT.noFile);return}
+ const paths=Array.from(IMSTATE.sel);
+ if(!paths.length){imMsg(BKT.pickSome);return}
+ const root=$('imRoot').value;
+ const label=(root==='card2'?BKT.card2:BKT.card1);
+ if(!window.confirm(BKT.confirm2.replace('%d',paths.length).replace('%s',label)))return;
+ IMBUSY=true; $('imGo').disabled=true; $('imRes').textContent=''; $('imRes').className='bkres';
+ $('imBarWrap').classList.add('on');
+ if(IMSTATE.local){
+  const f=IMPFILE;
+  $('imBar').style.width='0%';
+  imMsg(BKT.uploading+' 0%');
+  imUploadInspect(f,function(p){
+   $('imBar').style.width=p+'%';
+   imMsg(BKT.uploading+' '+p+'%');
+  }).then(function(j){
+   $('imBar').style.width='100%';
+   imRestore(j.id,paths,root);
+  }).catch(function(e){
+   IMBUSY=false; $('imGo').disabled=false; $('imBarWrap').classList.remove('on');
+   const m=(e&&e.j&&e.j.error)||(e&&e.net?BKT.net:BKT.err);
+   imMsg(''); imRes(m,true);
+   try{if(typeof st==='function')st(m)}catch(x){}
+  });
+  return;
+ }
+ $('imBar').style.width='100%';
+ imRestore(IMSTATE.id,paths,root);
 };
 })();
 </script>"""
@@ -5760,6 +5930,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if mode not in ("replace", "keep"):
                 mode = "replace"
             resume = (q.get("resume") or ["0"])[0] == "1"
+            with XFER_LOCK:
+                XFER_DONE["t"] = 0.0        # 新文件开始：上一批的「完成」提示作废
             try:
                 if size == 0:                 # 空文件：直接落个空壳，不用传分片
                     actual0 = _ci_lookup(p, name)
@@ -5871,6 +6043,23 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_header("Set-Cookie", "session=; Max-Age=0; Path=/")
             self.end_headers()
             return
+
+        if u.path == "/upfinished":
+            # 浏览器整个上传队列都成功传完后调一次，HUD 才闪「传输完成」；
+            # 文件夹 / 多文件上传中途单文件收尾不会再弹。
+            if (q.get("ok") or ["1"])[0] == "0":
+                return self._json({"ok": True, "ignored": True})
+            try:
+                total = max(0, int((q.get("s") or ["0"])[0]))
+            except ValueError:
+                total = 0
+            name = (q.get("n") or [""])[0][:200]
+            now = time.time()
+            with XFER_LOCK:
+                if XFER or (LOCAL_JOB and LOCAL_JOB.get("active")):
+                    return self._json({"ok": False, "busy": True})
+                XFER_DONE.update({"t": now, "name": name, "size": total, "kind": "upload"})
+            return self._json({"ok": True})
 
         if u.path == "/upctl":
             # 网页上传脚本每 0.8s 来取一次掌机 HUD 下的操作（暂停 / 继续 / 取消）

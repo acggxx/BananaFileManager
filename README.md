@@ -112,7 +112,7 @@ sh stop.sh       # 停止 / stop
 不想跑安装脚本的话，`tools/make-local-package.py` 打的是「直接放根目录」的整目录包：
 
 ```sh
-python3 tools/make-local-package.py 2.5
+python3 tools/make-local-package.py 2.6
 ```
 
 解压出来是一个 `BananaFileManager/` 文件夹（含 `libs/`、`fonts/`、证书、Ports 入口），
@@ -122,7 +122,7 @@ python3 tools/make-local-package.py 2.5
 That script builds the drop-in folder instead:
 
 ```sh
-python3 tools/make-local-package.py 2.5
+python3 tools/make-local-package.py 2.6
 ```
 
 Unzip it, put the `BananaFileManager/` folder at the root of `/data`, run `sh start.sh`.
@@ -197,7 +197,7 @@ the first start instead.
 ## Store 版 / The Store package
 
 ```sh
-python3 tools/make-store-package.py 2.5      # -> dist/BananaFileManager-2.5-aarch64.zip
+python3 tools/make-store-package.py 2.6      # -> dist/BananaFileManager-2.6-aarch64.zip
 ```
 
 BananaOS 的 App Store 装的是这个包：服务器 + `menu.py`（内置 PySDL2 与字体）+
@@ -241,6 +241,7 @@ tools/make-store-package.py  打 Store 包 / builds the Store zip
 
 ## 更新记录 / Changelog
 
+- **2.6** — 切卡回退：目标卡没有当前目录时不再直接回根目录，改为回到上次在这张卡停留的目录（浏览器本地记住每张卡的位置），提示语注明原路径与落点；目标卡有同名目录仍直接进入
 - **2.5** — 机内复制 / 移动实机修复：进度浮窗自适应宽度、长文件名和目标路径换行不截断，新增大小 / 速度 / 剩余时间；掌机下屏 HUD 实时显示机内复制 / 移动进度；卡1 / 卡2 切换保留当前相对目录（缺目录时回退最近上级并提示）
 - **2.4** — 机内复制 / 移动：右下角进度浮窗（第几项 / 当前文件 / 已用时间 / 完成与失败）；目标已有同名项时先询问
   **跳过已存在的 / 自动改名并存 / 替换**（文件夹合并，覆盖同名文件）；`/cp`、`/mv` 新增 `mode=keep|replace|skip`

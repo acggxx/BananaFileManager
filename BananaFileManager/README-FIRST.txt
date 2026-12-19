@@ -1,4 +1,4 @@
-BananaFileManager 2.5 —— 直接放根目录版（中英双语）
+BananaFileManager 2.6 —— 直接放根目录版（中英双语）
 =====================================================
 
 这个压缩包解压后原样放进掌机存储卡的数据分区根目录（就是能看到 roms/ 目录的那一层，
@@ -38,6 +38,14 @@ Open http://<handheld-ip>:8080/ on any phone or computer on the same Wi-Fi
 certificate once). No login by default. The UI follows the system language;
 the 🌐 button in the page header switches Chinese / English at any time.
 In the menu: A = start/stop the server, Y = sleep guard on/off, B = exit.
+
+2.6 新增：切卡时回到「这张卡上次停留的目录」
+----------------------------------------
+  * 切到另一张卡时：目标卡有和当前相同的目录 → 直接进去（和 2.5 一样）；
+    没有这个目录 → 不再直接跳根目录，而是回到你上次在目标卡停留的目录。
+  * 页面会记住每张卡最后停留的目录（存在浏览器本地，不用登录）。
+  * 提示语写清楚原因，例如「卡2 上没有 /banana，已回到上次在卡2 的目录 /roms」；
+    没有记录时才会提示「已打开这张卡的根目录」。
 
 2.5 新增：实机修复机内复制 / 移动体验
 ----------------------------------------

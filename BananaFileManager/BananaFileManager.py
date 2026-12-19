@@ -1412,6 +1412,8 @@ html.dark .bar select{background:#232c37;border-color:#33404e;color:#cfe0f2}
 <div id="dropov"><div class="box">📥 松开即可上传<small>上传到：<b id="dropdir">根目录</b></small></div></div>
 <script>
 let R=@@ROOTJS@@, P=@@PATHJS@@;
+/* remember the last folder per card: switching to a card without the current folder goes back there */
+try{localStorage.setItem('bfm.lastdir.'+R,P||'')}catch(e){}
 const UB=document.getElementById('upbox');
 /* 进度条元素只查一次，避免每个进度事件都重排 DOM */
 const UE={t:document.getElementById('upt'),pct:document.getElementById('uppct'),
@@ -2393,6 +2395,7 @@ function navTo(url,replace){
    renderPaste();renderAwake();renderTheme();renderQ();renderActs();touchAct();
    try{let u=new URL(fu,location.href);
     R=u.searchParams.get('root')||R;P=u.searchParams.get('p')||'';
+    try{localStorage.setItem('bfm.lastdir.'+R,P||'')}catch(e){}
     document.getElementById('dropdir').textContent=P?'/'+P:'根目录';
     if(replace)history.replaceState(null,'',u.href);else history.pushState(null,'',u.href);
    }catch(e){}
@@ -2400,6 +2403,16 @@ function navTo(url,replace){
   }).catch(function(){location.href=url});
 }
 function refresh(){if(UPLOADING)navTo(location.href,true);else location.reload()}
+/* card switch when the target card lacks the current folder: go to the last folder used on that card */
+document.addEventListener('click',function(e){
+ if(e.defaultPrevented||e.button!==0||e.ctrlKey||e.metaKey||e.shiftKey||e.altKey)return;
+ let a=e.target&&e.target.closest?e.target.closest('a.root[data-miss]'):null;
+ if(!a)return;
+ let card=a.getAttribute('data-card')||'',last='';
+ try{last=localStorage.getItem('bfm.lastdir.'+card)||''}catch(_){}
+ a.href='/?root='+encodeURIComponent(card)+'&p='+encodeURIComponent(last)
+   +'&miss='+encodeURIComponent(a.getAttribute('data-miss'));
+},true);
 document.addEventListener('click',function(e){
  /* 只有上传过程中才接管：平时点目录还是普通跳转，行为一点没变 */
  if(!UPLOADING||e.defaultPrevented)return;
@@ -2891,6 +2904,8 @@ html.dark .bar select{background:#232c37;border-color:#33404e;color:#cfe0f2}
 <div id="dropov"><div class="box">📥 Drop to upload<small> to: <b id="dropdir">Root</b></small></div></div>
 <script>
 let R=@@ROOTJS@@, P=@@PATHJS@@;
+/* remember the last folder per card: switching to a card without the current folder goes back there */
+try{localStorage.setItem('bfm.lastdir.'+R,P||'')}catch(e){}
 const UB=document.getElementById('upbox');
 /* progress bar elements are looked up once, so progress events never touch the DOM tree */
 const UE={t:document.getElementById('upt'),pct:document.getElementById('uppct'),
@@ -3872,6 +3887,7 @@ function navTo(url,replace){
    renderPaste();renderAwake();renderTheme();renderQ();renderActs();touchAct();
    try{let u=new URL(fu,location.href);
     R=u.searchParams.get('root')||R;P=u.searchParams.get('p')||'';
+    try{localStorage.setItem('bfm.lastdir.'+R,P||'')}catch(e){}
     document.getElementById('dropdir').textContent=P?'/'+P:'Root';
     if(replace)history.replaceState(null,'',u.href);else history.pushState(null,'',u.href);
    }catch(e){}
@@ -3879,6 +3895,16 @@ function navTo(url,replace){
   }).catch(function(){location.href=url});
 }
 function refresh(){if(UPLOADING)navTo(location.href,true);else location.reload()}
+/* card switch when the target card lacks the current folder: go to the last folder used on that card */
+document.addEventListener('click',function(e){
+ if(e.defaultPrevented||e.button!==0||e.ctrlKey||e.metaKey||e.shiftKey||e.altKey)return;
+ let a=e.target&&e.target.closest?e.target.closest('a.root[data-miss]'):null;
+ if(!a)return;
+ let card=a.getAttribute('data-card')||'',last='';
+ try{last=localStorage.getItem('bfm.lastdir.'+card)||''}catch(_){}
+ a.href='/?root='+encodeURIComponent(card)+'&p='+encodeURIComponent(last)
+   +'&miss='+encodeURIComponent(a.getAttribute('data-miss'));
+},true);
 document.addEventListener('click',function(e){
  /* only take over during uploads; plain clicks still navigate exactly as before */
  if(!UPLOADING||e.defaultPrevented)return;
@@ -3934,15 +3960,30 @@ rsMaybe();
 
 def render_index(root_key, rel, entries, msg="", app=False):
     roots_html = ""
-    qrel = urllib.parse.quote((rel or "").strip("/"))
+    relclean = (rel or "").strip("/")
+    qrel = urllib.parse.quote(relclean)
     for k, lz, le, p in ROOTS:
         label = T(lz, le)
         if not os.path.isdir(p):
             label += T(" (未插入)", " (not inserted)")
         cls = " active" if k == root_key else ""
-        # 切另一张卡时保留当前的相对目录；目标卡没有该目录时服务端会退到最近的上级
-        qs = "" if k == root_key else qrel
-        roots_html += '<a class="root%s" href="/?root=%s&p=%s">%s</a>' % (cls, k, qs, html.escape(label))
+        if k == root_key:
+            roots_html += '<a class="root%s" href="/?root=%s&p=">%s</a>' % (cls, k, html.escape(label))
+            continue
+        # 切到另一张卡：优先停在和当前相同的目录（目标卡确实有才用）；目标卡没有时
+        # 前端改用「上次在这张卡停留的目录」（localStorage），没有脚本时服务端退到最近上级
+        on = False
+        if relclean:
+            qp = real_path(k, relclean)
+            on = bool(qp and os.path.isdir(qp))
+        if on or not relclean:
+            roots_html += '<a class="root%s" data-card="%s" href="/?root=%s&p=%s">%s</a>' % (
+                cls, k, k, qrel, html.escape(label))
+        else:
+            roots_html += ('<a class="root%s" data-card="%s" data-miss="%s" '
+                           'href="/?root=%s&p=%s&miss=%s">%s</a>') % (
+                cls, k, html.escape(relclean), k, qrel, urllib.parse.quote(relclean),
+                html.escape(label))
 
     parts = [x for x in rel.split("/") if x]
     crumbs = ['<a href="/?root=%s&p=">%s</a>' % (root_key, T("根目录", "Root"))]
@@ -4043,7 +4084,7 @@ def render_index(root_key, rel, entries, msg="", app=False):
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
-    server_version = "BananaFileManager/2.5"
+    server_version = "BananaFileManager/2.6"
     # 读超时：客户端宣称的长度比实际发的多时，别把线程吊死在那里
     timeout = 120
 
@@ -4523,8 +4564,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
                         params["lang"] = q.get("lang")[0]
                     if (q.get("app") or [""])[0]:
                         params["app"] = q.get("app")[0]
-                    params["msg"] = T("这张卡里没有原来的目录，已打开最近的上级目录",
-                                      "That folder is not on this card; opened the nearest parent folder")
+                    shown = (q.get("miss") or [""])[0].strip("/") or (rel or "").strip("/")
+                    params["msg"] = (
+                        T("这张卡上没有 /%s，已打开最近的上级目录 /%s",
+                          "No /%s on this card; opened the nearest parent folder /%s") % (shown, r2)
+                        if r2 else
+                        T("这张卡上没有 /%s，已打开这张卡的根目录",
+                          "No /%s on this card; opened its root folder") % shown)
                     self.send_response(302)
                     self.send_header("Location", "/?" + urllib.parse.urlencode(params))
                     self.send_header("Content-Length", "0")
@@ -4551,7 +4597,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     pass
             cookie = self.headers.get("Cookie", "") or ""
             is_app = ("bfm_app=1" in cookie) or (q.get("app", [""])[0] == "1")
-            body = render_index(root_key, rel, entries, q.get("msg", [""])[0], app=is_app).encode("utf-8")
+            msg = q.get("msg", [""])[0]
+            miss = (q.get("miss") or [""])[0].strip("/")
+            if miss and not msg:   # 切卡时目标卡没有当前目录，改用了上次在这张卡停留的目录
+                clean = (rel or "").strip("/")
+                msg = (T("这张卡上没有 /%s，已回到上次在这张卡的目录 /%s",
+                         "No /%s on this card; went back to your last folder on it, /%s") % (miss, clean)
+                       if clean else
+                       T("这张卡上没有 /%s，已打开这张卡的根目录",
+                         "No /%s on this card; opened its root folder") % miss)
+            body = render_index(root_key, rel, entries, msg, app=is_app).encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))

@@ -16,8 +16,8 @@ menu with dual-screen HUD.
 
 ## 2.3 新增功能 / What's New in 2.3
 
-- **掌机双屏菜单**：RG DS / RG DS Plus 上屏显示服务状态、所有 IP 地址、扫码直达二维码与
-  按键提示；下屏是触摸 **HUD** —— 空闲显示时钟，浏览器上传时实时显示文件名、百分比、
+- **掌机双屏菜单**：RG DS / RG DS Plus 上屏显示服务状态、所有 IP 地址、扫码直达二维码、
+  右上角掌机电量（充电 / 充满绿色带闪电，低电红色）与按键提示；下屏是触摸 **HUD** —— 空闲显示时钟，浏览器上传时实时显示文件名、百分比、
   进度条、已传 / 总大小、速度与剩余时间，触摸即可暂停传输 / 从断点继续 / 取消（点两下确认）
 - **防休眠与网页版一致**：开启时弹窗提醒，10 分钟无操作或无传输自动关闭（传输中会续期）；
   网页端 ☕ 按钮用 Wake Lock（仅 HTTPS），掌机菜单 **Y 键**写主机端
@@ -32,7 +32,8 @@ menu with dual-screen HUD.
   （只有 8080 端口）菜单和启停脚本也能正确识别服务状态，首次启动会在 `data/cert` 生成证书
 
 - **Dual-screen handheld menu**: on RG DS / RG DS Plus the top screen shows server
-  state, every address, a scannable QR code and key hints; the bottom touch screen
+  state, every address, a scannable QR code, the handheld battery in the top-right
+  corner (green + bolt while charging/full, red when low) and key hints; the bottom touch screen
   is a HUD — a clock while idle, live upload name / percent / progress bar /
   transferred / total / speed / ETA while a browser uploads, with touch controls to
   pause, resume from the breakpoint or cancel (tap twice to confirm)
@@ -167,7 +168,7 @@ English (system language by default).
 会打开全屏 SDL2 菜单：服务状态、所有 IP 地址、**扫码直达二维码**与按键提示。
 
 - **A 键**：启动 / 停止服务　**Y 键**：开 / 关防休眠　**B 键**：退出（菜单不再自动退出）
-- **RG DS / RG DS Plus 双屏**：上屏显示状态、地址、二维码与操作按钮；下屏是触摸 **HUD**——
+- **RG DS / RG DS Plus 双屏**：上屏显示状态、地址、二维码、右上角电量（充电 / 低电变色）与操作按钮；下屏是触摸 **HUD**——
   空闲显示时钟，浏览器上传时实时显示文件名、百分比、进度条、速度与剩余时间，
   触摸即可暂停 / 继续 / 取消传输（取消要点两下确认）
 - 防休眠与网页版一致：开启时弹窗提醒，10 分钟无操作或无传输自动关闭（传输中会续期）；
@@ -178,7 +179,8 @@ With the installer's Ports entry (or the Store tile), **Ports → BananaFileMana
 opens the full-screen SDL2 menu: the server state, every IP address, a **QR code**
 to scan with a phone, and key hints. **A** toggles the server, **Y** toggles the
 sleep guard, **B** exits (the menu no longer auto-exits). On dual-screen handhelds
-the top screen shows status, addresses, QR code and buttons, while the bottom touch
+the top screen shows status, addresses, QR code, the battery level in the top-right
+corner and buttons, while the bottom touch
 screen is a **HUD**: a clock while idle, live upload progress (name, percent, bar,
 transferred / total, speed, ETA) while a browser uploads, with touch buttons to
 pause, resume from the breakpoint or cancel (tap twice to confirm). The menu follows
@@ -203,7 +205,7 @@ python3 tools/make-store-package.py 2.5      # -> dist/BananaFileManager-2.5-aar
 BananaOS 的 App Store 装的是这个包：服务器 + `menu.py`（内置 PySDL2 与字体）+
 `launch.sh` / `start.sh` / `stop.sh` + `VERSION` + 256 px 图标与说明。包里**没有证书**——
 首次启动会自动生成到 `data/cert`；没有证书（只有 8080 端口）时菜单和启停脚本也能正确
-识别服务状态。Store 的磁贴打开掌机菜单：上屏显示服务状态、地址、二维码与按键，下屏是
+识别服务状态。Store 的磁贴打开掌机菜单：上屏显示服务状态、地址、二维码、电量与按键，下屏是
 触摸 HUD；**A** 启动 / 停止服务，**Y** 开关防休眠，**B** 退出。菜单起不来时会自动直接
 启动服务，网页照常可用。
 
@@ -211,8 +213,8 @@ The package BananaOS's App Store installs: the server, `menu.py` (bundled PySDL2
 and font), `launch.sh` / `start.sh` / `stop.sh`, `VERSION`, the 256 px icon and
 README. No certificate inside — the first start makes one in `data/cert`; without a
 certificate (port 8080 only) the menu and start/stop scripts still detect the server
-state. The Store's tile opens the on-device menu: status, addresses, QR code and key
-hints on the top screen, the touch HUD on the bottom one; **A** starts / stops the
+state. The Store's tile opens the on-device menu: status, addresses, QR code, battery
+level and key hints on the top screen, the touch HUD on the bottom one; **A** starts / stops the
 server, **Y** toggles the sleep guard, **B** exits. If the menu cannot start, it
 falls back to starting the server directly so the web page still works.
 
@@ -241,7 +243,7 @@ tools/make-store-package.py  打 Store 包 / builds the Store zip
 
 ## 更新记录 / Changelog
 
-- **2.5** — 机内复制 / 移动实机修复：进度浮窗自适应宽度、长文件名和目标路径换行不截断，新增大小 / 速度 / 剩余时间；掌机下屏 HUD 实时显示机内复制 / 移动进度；卡1 / 卡2 切换保留当前相对目录，目标卡缺该目录时回到上次在这张卡停留的目录（浏览器本地按卡记住，提示语注明原路径与落点）；新增「一键备份配置 / 一键导入配置」：按卡打包 roms（可按机种选）、金手指、着色器、store、存档相关目录（saves、states、nds-saves、save-backups、save-vault 等）为 zip，并可解压导入回所选卡
+- **2.5** — 掌机菜单上屏右上角显示掌机电量（百分比 + 电池图标，充电 / 充满绿色带闪电，≤15% 红色）；机内复制 / 移动实机修复：进度浮窗自适应宽度、长文件名和目标路径换行不截断，新增大小 / 速度 / 剩余时间；掌机下屏 HUD 实时显示机内复制 / 移动进度；卡1 / 卡2 切换保留当前相对目录，目标卡缺该目录时回到上次在这张卡停留的目录（浏览器本地按卡记住，提示语注明原路径与落点）；新增「一键备份配置 / 一键导入配置」：按卡打包 roms（可按机种选）、金手指、着色器、store、存档相关目录（saves、states、nds-saves、save-backups、save-vault 等）为 zip，并可解压导入回所选卡
 - **2.4** — 机内复制 / 移动：右下角进度浮窗（第几项 / 当前文件 / 已用时间 / 完成与失败）；目标已有同名项时先询问
   **跳过已存在的 / 自动改名并存 / 替换**（文件夹合并，覆盖同名文件）；`/cp`、`/mv` 新增 `mode=keep|replace|skip`
 - **2.3** — RG DS / RG DS Plus 双屏：上屏状态 / 地址 / 二维码 / 按键，下屏触摸 **HUD**

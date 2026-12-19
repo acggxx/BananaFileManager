@@ -6,7 +6,7 @@
 B 退出；不再自动退出。
 RG DS / RG DS Plus（双屏）：自动从 KMS 读面板分辨率（640×480 或 1024×768），
 同一份 640×480 逻辑布局缩放到两块屏：
-  上屏 = 状态 / 地址 / 二维码 / 操作卡片；
+  上屏 = 状态 / 地址 / 二维码 / 操作卡片 / 右上角电量（充电、低电变色）；
   下屏 = 触摸 HUD：空闲显示时钟，有传输时显示实时进度（文件名、百分比、速度、
          剩余时间），触摸「继续传输 / 取消传输」直接控制浏览器里的上传；暂停时
          可触摸「继续传输」从断点接着传。
@@ -18,7 +18,8 @@ BFM_SINGLE_SCREEN=1 可强制单屏，BFM_FORCE_DUAL=0 也可强制单屏（调�
 说英文，不至于屏幕上一堆方框。
 
 Interactive menu for BananaFileManager on the handheld. RG DS / RG DS Plus get a
-native dual-screen layout: the top screen shows status/addresses/QR/controls, the
+native dual-screen layout: the top screen shows status/addresses/QR/controls and
+the battery level (turns green while charging/full, red when low), the
 bottom touch screen is a HUD — a clock while idle, live upload progress (name,
 percent, speed, ETA) while a browser is uploading, and touch buttons to resume /
 cancel the transfer. The host sleep guard follows the web version: a popup when
@@ -379,6 +380,50 @@ def ips():
     return sorted(set(out))
 
 
+POWER_SUPPLY_DIR = "/sys/class/power_supply"
+
+
+def _read_sysfs(path):
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+def battery_info(base=None):
+    """读掌机电池（/sys/class/power_supply 里 type=Battery 的节点，RK817 是 battery）。
+
+    返回 {"ok": True, "pct": 0-100, "status": 原始状态,
+          "charging": 正在充电, "full": 已充满, "low": 放电且 <=15%}；
+    读不到电池（台式机 / 无电池节点）返回 {"ok": False}，界面就不画电量。
+    """
+    base = base or POWER_SUPPLY_DIR
+    try:
+        names = sorted(os.listdir(base))
+    except OSError:
+        return {"ok": False}
+    for name in names:
+        d = os.path.join(base, name)
+        if _read_sysfs(os.path.join(d, "type")) != "Battery":
+            continue
+        present = _read_sysfs(os.path.join(d, "present"))
+        if present and present != "1":
+            continue
+        try:
+            pct = int(round(float(_read_sysfs(os.path.join(d, "capacity")))))
+        except ValueError:
+            continue
+        pct = max(0, min(100, pct))
+        status = _read_sysfs(os.path.join(d, "status")) or "Unknown"
+        charging = status == "Charging"
+        full = status == "Full"
+        return {"ok": True, "pct": pct, "status": status,
+                "charging": charging, "full": full,
+                "low": not charging and not full and pct <= 15}
+    return {"ok": False}
+
+
 def control(start):
     subprocess.run(["sh", D + ("/start.sh" if start else "/stop.sh")],
                    capture_output=True, timeout=20)
@@ -565,6 +610,8 @@ def main():
     done_key = None
     addrs_cache = []
     addrs_ts = 0.0
+    batt = {"ok": False}
+    batt_ts = 0.0
 
     def set_toast(txt, secs=3.5):
         nonlocal toast_text, toast_until
@@ -721,11 +768,39 @@ def main():
             rect(gx, 0, 1, 480, P["GRID"])
         box(24, 20, 592, 440, P["CARD"], P["BORDER"], 2)
 
-    def _head(rect, box, text, right_txt):
+    def _battery_pill(rect, box, text, info):
+        """上屏右上角电量胶囊：电池图标（按百分比填充）+ 百分比；
+        充电 / 充满绿色并叠闪电，放电且 ≤15% 红色，其余正常色。"""
+        P = PAL
+        pct = max(0, min(100, int(info.get("pct", 0))))
+        charging = bool(info.get("charging"))
+        full = bool(info.get("full"))
+        low = bool(info.get("low"))
+        col = P["GREEN"] if (charging or full) else (P["RED"] if low else P["BODY"])
+        x, y, w, h = 488, 49, 96, 34
+        box(x, y, w, h, P["PANEL"], col if (charging or full or low) else P["EDGE"], 1)
+        bx, by = x + 9, y + 9
+        rect(bx, by, 28, 16, col)               # 电池外框
+        rect(bx + 2, by + 2, 24, 12, P["PANEL"])
+        rect(bx + 28, by + 4, 4, 8, col)        # 正极凸点
+        fw = int(round(24 * pct / 100.0))
+        if fw > 0:
+            rect(bx + 2, by + 2, fw, 12, col)
+        if charging:                            # 闪电（金色像素条）
+            for dx, dy, bw, bh in ((7, 3, 1, 4), (6, 4, 1, 3), (5, 5, 2, 2),
+                                   (4, 6, 5, 3), (5, 9, 2, 2), (6, 10, 1, 2),
+                                   (5, 11, 1, 2), (4, 12, 1, 2)):
+                rect(bx + dx, by + dy, bw, bh, P["GOLD"])
+        text(fsmall, "%d%%" % pct, bx + 40, y + 7, col)
+
+    def _head(rect, box, text, right_txt, batt=None):
         P = PAL
         box(44, 40, 552, 52, P["PANEL"], P["EDGE"], 2)
         text(fbig, "BananaFileManager", 64, 44, P["GOLD"])
-        text(fsmall, right_txt, 576, 56, P["GRAY"], right=True)
+        if batt and batt.get("ok"):
+            _battery_pill(rect, box, text, batt)
+        else:
+            text(fsmall, right_txt, 576, 56, P["GRAY"], right=True)
 
     def _chips(rect, box, text, now):
         """下屏底部状态条：服务运行状态 + 防休眠倒计时（样式与上屏状态块一致）。"""
@@ -775,7 +850,7 @@ def main():
         rect, box, text, fit, tw = T_
         P = PAL
         _bg(rect, box)
-        _head(rect, box, text, T("无线文件传输", "Wi-Fi File Server"))
+        _head(rect, box, text, T("无线文件传输", "Wi-Fi File Server"), batt)
 
         # 服务状态 + 防休眠
         box(44, 102, 356, 50, P["PANEL"], P["TEAL"] if state_on else P["EDGE"], 2)
@@ -1120,6 +1195,9 @@ def main():
                 if now - addrs_ts > 5.0:
                     addrs_ts = now
                     addrs_cache = ips()
+                if now - batt_ts > 5.0:
+                    batt_ts = now
+                    batt = battery_info()
                 if awake_on:
                     if not nosleep_on():
                         awake_off("stopped")
@@ -1146,6 +1224,7 @@ def main():
                 toast_text if now < toast_until else "",
                 now < cancel_arm_until,
                 tuple(addrs_cache),
+                (batt.get("ok"), batt.get("pct"), batt.get("status")),
             )
             if sig != last_sig or now - last_draw > 1.0:
                 last_sig = sig

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build the package the BananaOS Store downloads.
 
-    python3 tools/make-store-package.py 2.6
+    python3 tools/make-store-package.py 2.5
 
 Writes dist/BananaFileManager-<version>-aarch64.zip: one root folder
 (BananaFileManager/) holding the server, the on-device SDL2 menu (menu.py plus
@@ -48,7 +48,7 @@ for dp, _, fs in os.walk(os.path.join(ROOT_DIR, "BananaFileManager", "libs", "sd
 def main():
     version = sys.argv[1] if len(sys.argv) > 1 else ""
     if not version:
-        raise SystemExit("usage: make-store-package.py <version>   e.g. 2.6")
+        raise SystemExit("usage: make-store-package.py <version>   e.g. 2.5")
     out_dir = os.path.join(ROOT_DIR, "dist")
     os.makedirs(out_dir, exist_ok=True)
     out = os.path.join(out_dir, "BananaFileManager-%s-aarch64.zip" % version)

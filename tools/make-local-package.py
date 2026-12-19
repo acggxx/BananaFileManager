@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build the "drop it in /data" package: unzip, put the folders at the root, run it.
 
-    python3 tools/make-local-package.py 2.6
+    python3 tools/make-local-package.py 2.5
 
 Writes dist/BananaFileManager-<version>-直接放根目录.zip. One package serves both
 languages (the server picks the system language, the page has a 🌐 switch), so
@@ -67,7 +67,7 @@ def collect(src_dir):
 
 def main():
     if len(sys.argv) < 2:
-        raise SystemExit("usage: make-local-package.py <version>   e.g. 2.6")
+        raise SystemExit("usage: make-local-package.py <version>   e.g. 2.5")
     version = sys.argv[1]
     src_dir = os.path.join(ROOT_DIR, "BananaFileManager")
     if not os.path.isdir(src_dir):

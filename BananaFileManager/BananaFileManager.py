@@ -191,7 +191,7 @@ def _local_begin(op, root_key, rel, src, dst_root, dst_rel, batch_i=0, batch_tot
            "bytes": int(total), "size": max(1, int(total)), "have": 0,
            "files_total": files, "files_done": 0,
            "batch_i": max(0, int(batch_i or 0)), "batch_total": max(0, int(batch_total or 0)),
-           "paused": False, "cancel": False, "started": now,
+           "paused": False, "cancel": False, "started": now, "cur": "",
            "updated": now, "last_prog": now, "samples": [(now, 0)]}
     with XFER_LOCK:
         LOCAL_JOB = job
@@ -219,6 +219,14 @@ def _local_progress(job, n):
         while len(pts) > 2 and pts[0][0] < cut:
             pts.pop(0)
     return True
+
+
+def _local_cur(job, name):
+    """记下当前正在写的文件名（网页浮窗 / 掌机 HUD 显示用）。"""
+    with XFER_LOCK:
+        if job.get("active"):
+            job["cur"] = str(name or "")
+            job["updated"] = time.time()
 
 
 def _local_file_done(job):
@@ -264,6 +272,7 @@ def _local_status(now):
         return {"state": "paused" if paused else "run", "kind": "local",
                 "op": job.get("op", "copy"),
                 "name": job.get("name", ""), "dir": job.get("dir", ""),
+                "file": job.get("cur") or job.get("name", ""),
                 "size": size, "have": have, "pct": round(have * 100.0 / size, 1),
                 "speed": round(spd, 1),
                 "eta": round((size - have) / spd, 1) if spd > 1 and have < size else None,
@@ -1319,12 +1328,16 @@ def _copy_file_atomic(src, dst, progress=None, on_file=None):
         on_file()
 
 
-def _copy_tree(src, dst, replace=False, progress=None, on_file=None, state=None):
+def _copy_tree(src, dst, replace=False, progress=None, on_file=None, state=None,
+               on_cur=None, top=None):
     """递归复制。不用 shutil.copytree：它在 FAT 卡上会因 copystat 报错半途而废。
     replace=True：目标里同名文件覆盖；同名文件夹合并（保留目标里多出来的文件）。
-    state 记录本次新建的文件 / 目录，取消时只清理这些，不动目标里原有内容。"""
+    state 记录本次新建的文件 / 目录，取消时只清理这些，不动目标里原有内容。
+    on_cur(rel) 在开始写每个文件前调用，rel 是相对 top（复制源根）的路径。"""
     if state is None:
         state = {"files": [], "dirs": []}
+    if top is None:
+        top = src
     existed = os.path.isdir(dst)
     os.makedirs(dst, exist_ok=True)
     if not existed and dst not in state["dirs"]:
@@ -1335,8 +1348,14 @@ def _copy_tree(src, dst, replace=False, progress=None, on_file=None, state=None)
             if entry.is_dir(follow_symlinks=False):
                 if replace and os.path.exists(d) and not os.path.isdir(d):
                     os.remove(d)
-                _copy_tree(s, d, replace, progress=progress, on_file=on_file, state=state)
+                _copy_tree(s, d, replace, progress=progress, on_file=on_file, state=state,
+                           on_cur=on_cur, top=top)
             elif entry.is_file(follow_symlinks=False):
+                if on_cur:
+                    try:
+                        on_cur(os.path.relpath(s, top))
+                    except Exception:
+                        on_cur(entry.name)
                 if replace and os.path.isdir(d) and not os.path.islink(d):
                     shutil.rmtree(d)
                 if not replace:
@@ -1369,7 +1388,8 @@ def _cleanup_created(state):
             pass
 
 
-def transfer(src, dest_dir, move=False, mode="keep", progress=None, on_file=None):
+def transfer(src, dest_dir, move=False, mode="keep", progress=None, on_file=None,
+             on_cur=None):
     """把 src（文件或目录）搬进 dest_dir。返回最终文件名；mode=skip 跳过时返回 None。
     mode: keep=重名自动改成 xxx (1)；replace=覆盖同名文件（文件夹合并）；skip=重名跳过。
     取消（TransferCanceled）时清理本次写出的半成品，源文件原样保留。"""
@@ -1402,11 +1422,13 @@ def transfer(src, dest_dir, move=False, mode="keep", progress=None, on_file=None
         state = {"files": [], "dirs": []}
         try:
             _copy_tree(src, dest, replace=(mode == "replace"), progress=progress,
-                       on_file=on_file, state=state)
+                       on_file=on_file, state=state, on_cur=on_cur, top=src)
         except TransferCanceled:
             _cleanup_created(state)
             raise
     else:
+        if on_cur:
+            on_cur(name)
         if mode == "replace" and os.path.isdir(dest) and not os.path.islink(dest):
             shutil.rmtree(dest)
         dest_existed = os.path.exists(dest)
@@ -2101,7 +2123,7 @@ function opUpdate(j){
  opSetPct(y);
  let pre=OP_PAUSED?'已暂停':(mv?'正在移动':'正在复制');
  OE.t.textContent=pre+' '+Math.max(1,OP_I)+' / '+Math.max(1,OP_TOTAL);
- OE.fn.textContent=j.name||'';
+ OE.fn.textContent=j.file||j.name||'';
  OE.dir.textContent='→ /'+(j.dir||'');
  let ft=Number(j.files_total||0), fd=Number(j.files_done||0);
  let s='已处理 '+fmt(j.have||0)+' / '+fmt(j.size||0);
@@ -3722,7 +3744,7 @@ function opUpdate(j){
  opSetPct(y);
  let pre=OP_PAUSED?'Paused':(mv?'Moving':'Copying');
  OE.t.textContent=pre+' '+Math.max(1,OP_I)+' / '+Math.max(1,OP_TOTAL);
- OE.fn.textContent=j.name||'';
+ OE.fn.textContent=j.file||j.name||'';
  OE.dir.textContent='→ /'+(j.dir||'');
  let ft=Number(j.files_total||0), fd=Number(j.files_done||0);
  let s='Processed '+fmt(j.have||0)+' / '+fmt(j.size||0);
@@ -5845,10 +5867,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
             to_rel = (q.get("to") or [""])[0]
             job = _local_begin("move" if moving else "copy", root_key, rel, src,
                                to_root, to_rel, bi, bt)
+            top_nm = os.path.basename(src.rstrip(os.sep))
+            src_is_dir = os.path.isdir(src)
             try:
                 got = transfer(src, dst_dir, move=moving, mode=mode,
                                progress=lambda n: _local_progress(job, n),
-                               on_file=lambda: _local_file_done(job))
+                               on_file=lambda: _local_file_done(job),
+                               on_cur=lambda r: _local_cur(
+                                   job, (top_nm + "/" + r) if src_is_dir else r))
             except TransferCanceled:
                 _local_finish(job, False)
                 return self._json({"ok": False, "canceled": True,

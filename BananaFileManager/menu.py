@@ -984,8 +984,11 @@ def main():
         fw = int(round(510.0 * pct / 100.0))
         if fw > 0:
             rect(65, 165, fw, 14, P["GREEN"] if run else P["GOLD"])
-        # 文件名
-        name = ((h.get("dir", "") + "/") if h.get("dir") else "") + (h.get("name", "") or "?")
+        # 文件名（机内复制 / 移动：当前正在传输的文件；上传：目标目录 + 文件名）
+        if local:
+            name = h.get("file") or h.get("name") or "?"
+        else:
+            name = ((h.get("dir", "") + "/") if h.get("dir") else "") + (h.get("name", "") or "?")
         text(fmed, fit(fmed, name, 512), 64, 190, P["BODY"])
         # 大小 / 速度 / 剩余时间
         if local:

@@ -571,13 +571,28 @@ def _mp_filename(head):
     return None
 
 
+def _ci_lookup(dir_path, name):
+    """在 dir_path 里按「忽略英文大小写」找同名项，返回它真实的名字；找不到返回 None。
+    先看完全一致的；没有再找只有大小写不同的（GBA 和 gba 视为同一个文件夹 / 文件）。"""
+    try:
+        entries = os.listdir(dir_path)
+    except OSError:
+        return None
+    if name in entries:
+        return name
+    low = name.lower()
+    for e in entries:
+        if e.lower() == low:
+            return e
+    return None
+
+
 def _unique_name(dest_dir, name):
-    """Pokemon.nds -> Pokemon (1).nds / (2) ...，挑一个还没被占用的名字。"""
+    """Pokemon.nds -> Pokemon (1).nds / (2) ...，挑一个还没被占用的名字（忽略大小写）。"""
     base, ext = os.path.splitext(name)
     for i in range(1, 10000):
         cand = "%s (%d)%s" % (base, i, ext)
-        full = os.path.join(dest_dir, cand)
-        if not os.path.exists(full) and not os.path.exists(full + ".part"):
+        if _ci_lookup(dest_dir, cand) is None and _ci_lookup(dest_dir, cand + ".part") is None:
             return cand
     return "%s (%d)%s" % (base, int(time.time()), ext)
 
@@ -602,8 +617,15 @@ def up_begin(dest_dir, name, size, mode="replace", resume=False):
     返回 (name, have)。have 是已经落盘的字节数，前端从这里接着发。
     """
     dest = os.path.join(dest_dir, name)
-    if os.path.isdir(dest) or (mode == "keep" and os.path.exists(dest)):
+    actual = _ci_lookup(dest_dir, name)
+    if actual is not None and (mode == "keep"
+                               or os.path.isdir(os.path.join(dest_dir, actual))):
+        # keep（并存改名）或目标是文件夹：另起一个名字
         name = _unique_name(dest_dir, name)
+        dest = os.path.join(dest_dir, name)
+    elif actual is not None:
+        # replace：只有大小写不同也当成同一个文件，沿用目标已有名字覆盖
+        name = actual
         dest = os.path.join(dest_dir, name)
     part = dest + ".part"
     have = _part_size(part)
@@ -698,9 +720,14 @@ def stream_multipart(fp, length, boundary, dest_dir, mode="replace", chunk=256 *
             name = os.path.basename(name.replace("\\", "/"))
             if name:
                 dest = os.path.join(dest_dir, name)
-                # keep：重名自动改名为 xxx (1).ext；replace：直接覆盖
-                if os.path.exists(dest) and (mode == "keep" or os.path.isdir(dest)):
+                # keep：重名自动改名为 xxx (1).ext；replace：直接覆盖（只差大小写也算重名）
+                actual = _ci_lookup(dest_dir, name)
+                isdir = actual is not None and os.path.isdir(os.path.join(dest_dir, actual))
+                if (mode == "keep" and actual is not None) or isdir:
                     name = _unique_name(dest_dir, name)
+                    dest = os.path.join(dest_dir, name)
+                elif actual is not None:
+                    name = actual
                     dest = os.path.join(dest_dir, name)
                 part = dest + ".part"
                 try:
@@ -1284,13 +1311,13 @@ def bk_extract(zip_path, base, only=None):
 
 # ---------- 复制 / 移动（掌机内部直接搬，数据不经过浏览器） ----------
 def _unique_path(full):
-    """dest 已存在时退让成 name (1).ext。"""
+    """dest 已存在时退让成 name (1).ext（是否占用也按忽略大小写判断）。"""
     d, name = os.path.split(full)
     base, ext = os.path.splitext(name)
     for i in range(1, 10000):
-        cand = os.path.join(d, "%s (%d)%s" % (base, i, ext))
-        if not os.path.exists(cand):
-            return cand
+        cand = "%s (%d)%s" % (base, i, ext)
+        if _ci_lookup(d, cand) is None and _ci_lookup(d, cand + ".part") is None:
+            return os.path.join(d, cand)
     return os.path.join(d, "%s (%d)%s" % (base, int(time.time()), ext))
 
 
@@ -1342,12 +1369,22 @@ def _copy_tree(src, dst, replace=False, progress=None, on_file=None, state=None,
     os.makedirs(dst, exist_ok=True)
     if not existed and dst not in state["dirs"]:
         state["dirs"].append(dst)
+    # 目标目录现有项按小写建索引：同名文件夹 / 文件只差大小写时并进已有那个
+    child = {}
+    try:
+        for e in os.listdir(dst):
+            child[e.lower()] = e
+    except OSError:
+        pass
     for entry in os.scandir(src):
-        s, d = entry.path, os.path.join(dst, entry.name)
+        s = entry.path
+        d = os.path.join(dst, child.get(entry.name.lower(), entry.name))
         try:
             if entry.is_dir(follow_symlinks=False):
                 if replace and os.path.exists(d) and not os.path.isdir(d):
                     os.remove(d)
+                if not os.path.exists(d):
+                    child[entry.name.lower()] = entry.name
                 _copy_tree(s, d, replace, progress=progress, on_file=on_file, state=state,
                            on_cur=on_cur, top=top)
             elif entry.is_file(follow_symlinks=False):
@@ -1396,19 +1433,24 @@ def transfer(src, dest_dir, move=False, mode="keep", progress=None, on_file=None
     if mode not in ("keep", "replace", "skip"):
         mode = "keep"
     name = os.path.basename(src.rstrip(os.sep))
-    dest = os.path.join(dest_dir, name)
-    if os.path.realpath(src) == os.path.realpath(dest):
+    # 仅英文大小写不同也视为同一个名字：GBA 和 gba 是同一个文件夹 / 文件
+    actual = _ci_lookup(dest_dir, name)
+    dest = os.path.join(dest_dir, actual if actual is not None else name)
+    same_self = actual is not None and os.path.realpath(src) == os.path.realpath(dest)
+    if same_self:
         if mode == "skip":
             return None
         if mode == "replace":
-            return name                 # 自己覆盖自己：什么都不用做
-        dest = _unique_path(dest)
-    conflict = os.path.exists(dest) or os.path.exists(dest + ".part")
-    if conflict:
-        if mode == "skip":
-            return None
-        if mode == "keep":
-            dest = _unique_path(dest)
+            return actual                # 自己覆盖自己：什么都不用做
+        dest = _unique_path(os.path.join(dest_dir, name))
+    else:
+        conflict = (actual is not None
+                    or _ci_lookup(dest_dir, name + ".part") is not None)
+        if conflict:
+            if mode == "skip":
+                return None
+            if mode == "keep":
+                dest = _unique_path(os.path.join(dest_dir, name))
     is_dir = os.path.isdir(src)
     if move and not os.path.exists(dest) and not os.path.exists(dest + ".part"):
         try:
@@ -2020,7 +2062,7 @@ function ensureDirs(dirs,RB,BASE){
 function lsNames(sub,RB,BASE){
  let pp=sub?(BASE?BASE+'/'+sub:sub):BASE;
  return fetch('/ls?root='+encodeURIComponent(RB)+'&p='+encodeURIComponent(pp))
-  .then(r=>r.json()).then(j=>new Set(j&&j.ok?(j.names||[]):[])).catch(()=>new Set())}
+  .then(r=>r.json()).then(j=>new Set((j&&j.ok?(j.names||[]):[]).map(function(n){return String(n).toLowerCase()}))).catch(()=>new Set())}
 
 /* ---------- 复制 / 移动 + 粘贴：掌机内部直接搬，浏览器只发一个请求 ---------- */
 const CKEY='bfm_clip';
@@ -2252,12 +2294,14 @@ function pasteClip(){
   .then(r=>r.json()).then(function(j){return new Set(j&&j.ok?(j.names||[]):[])})
   .catch(function(){return new Set()})
   .then(function(have){
-   let clashes=names.filter(function(n){return have.has(n)});
+   let low={};have.forEach(function(x){low[String(x).toLowerCase()]=1});
+   /* 仅英文大小写不同也视为同名（GBA 和 gba 是同一个文件夹），不能悄悄生成 (1) */
+   let clashes=names.filter(function(n){return low[String(n).toLowerCase()]});
    if(!clashes.length){startPaste('keep',list);return}
    return askPasteConflict(clashes).then(function(act){
     if(!act){PASTE_BUSY=false;st('已取消'+(mv?'移动':'复制'));return}
     if(act==='skip'){
-     let rest=list.filter(function(p,i){return !have.has(names[i])});
+     let rest=list.filter(function(p,i){return !low[String(names[i]).toLowerCase()]});
      if(!rest.length){PASTE_BUSY=false;st('都跳过了：目标文件夹里已经有同名项');return}
      startPaste('keep',rest);return
     }
@@ -2677,7 +2721,7 @@ function sendChunk(url,blob,onProg){
 /* 传一个文件：先问服务端已经落了几个字节，再从那个位置一片片补完 */
 function upFile(x,t,ctx,mode){
  return new Promise(function(res){
-  let f=x.f,dir=dirOf(x.sub||'',t.path),size=x.size,name=x.final||x.name,qb=qbase(t.root,dir);
+  let f=x.f,rs=(x.rsub!=null?x.rsub:(x.sub||'')),dir=dirOf(rs,t.path),size=x.size,name=x.final||x.name,qb=qbase(t.root,dir);
   let tries=0,off=0;
   fetch('/upstart?'+qb+'&n='+encodeURIComponent(name)+'&size='+size
         +'&mode='+mode+'&resume='+(((x.got||0)>0)?1:0),{method:'POST'})
@@ -2743,18 +2787,31 @@ function runTask(t){
   try{
    /* 目录边传边建、目标目录文件名边传边取：不再一上来就把整个文件夹的所有
       子目录和列表全扫一遍，重名询问第一下就能弹出来（大文件夹不用干等） */
-   let snaps={},made={'':1};
+   let snaps={},made={'':''},resolved={'':''};
    async function prep(sub){
     sub=sub||'';
-    if(snaps[sub])return;
-    let a=sub?sub.split('/').filter(Boolean):[],acc='';
+    if(Object.prototype.hasOwnProperty.call(resolved,sub)){
+     let r0=resolved[sub];
+     if(!snaps[r0])snaps[r0]=await lsNames(r0,t.root,t.path);
+     return r0}
+    let a=sub?sub.split('/').filter(Boolean):[],orig='',act='';
     for(let k=0;k<a.length;k++){
-     let parent=acc;acc=parent?parent+'/'+a[k]:a[k];
-     if(made[acc])continue;
-     await fetch('/mk?root='+encodeURIComponent(t.root)+'&p='+encodeURIComponent(dirOf(parent,t.path))
-      +'&n='+encodeURIComponent(a[k])).catch(function(){});
-     made[acc]=1}
-    snaps[sub]=await lsNames(sub,t.root,t.path)}
+     orig=orig?orig+'/'+a[k]:a[k];
+     let nm;
+     if(Object.prototype.hasOwnProperty.call(made,orig))nm=made[orig];
+     else{
+      nm=a[k];
+      try{
+       let r=await fetch('/mk?root='+encodeURIComponent(t.root)+'&p='+encodeURIComponent(dirOf(act,t.path))
+        +'&n='+encodeURIComponent(a[k]));
+       let j=await r.json();   /* 仅大小写不同视为同一个文件夹：服务端返回已有目录的真实名字 */
+       if(j&&j.ok&&j.name)nm=j.name
+      }catch(e){}
+      made[orig]=nm}
+     act=act?act+'/'+nm:nm}
+    resolved[sub]=act;
+    if(!snaps[act])snaps[act]=await lsNames(act,t.root,t.path);
+    return act}
    ctx.start();
    for(let i=0;i<t.files.length;i++){
     if(t.state!=='run')break;
@@ -2764,10 +2821,10 @@ function runTask(t){
     let mode='replace';
     /* 续传的文件只有 .part，本来就该覆盖，不用再问一遍 */
     let resuming=((x.got||0)>0);
-    let sd=x.sub||'';
-    if(!resuming)await prep(sd);
+    let sd=await prep(x.sub||'');
+    x.rsub=sd;
     if(t.state!=='run')break;
-    if(!resuming&&snaps[sd]&&snaps[sd].has(x.name)){
+    if(!resuming&&snaps[sd]&&snaps[sd].has(x.name.toLowerCase())){
      let act=policy;
      if(!act){let r=await askConflict((x.sub?x.sub+'/':'')+x.name);
       if(r.all)policy=t.policy=r.act;act=r.act}
@@ -2782,7 +2839,7 @@ function runTask(t){
     let r=await upFile(x,t,ctx,mode);
     if(t.state!=='run')break;
     if(r&&r.canceled){doCancelAll();return}
-    if(r.ok){if(r.name&&snaps[sd])snaps[sd].add(r.name)}
+    if(r.ok){if(r.name&&snaps[sd])snaps[sd].add(r.name.toLowerCase())}
     else{t.fail.push(x.name);if(SUM)SUM.fail++;ctx.loaded=0;
      upUI({title:'上传出错：'+r.error,pct:t.total?taskBytes(t)/t.total*100:0});
      await new Promise(s=>setTimeout(s,800))}
@@ -3652,7 +3709,7 @@ function ensureDirs(dirs,RB,BASE){
 function lsNames(sub,RB,BASE){
  let pp=sub?(BASE?BASE+'/'+sub:sub):BASE;
  return fetch('/ls?root='+encodeURIComponent(RB)+'&p='+encodeURIComponent(pp))
-  .then(r=>r.json()).then(j=>new Set(j&&j.ok?(j.names||[]):[])).catch(()=>new Set())}
+  .then(r=>r.json()).then(j=>new Set((j&&j.ok?(j.names||[]):[]).map(function(n){return String(n).toLowerCase()}))).catch(()=>new Set())}
 
 /* ---------- copy / move + paste: done on the device, the browser sends one request ---------- */
 const CKEY='bfm_clip';
@@ -3884,12 +3941,14 @@ function pasteClip(){
   .then(r=>r.json()).then(function(j){return new Set(j&&j.ok?(j.names||[]):[])})
   .catch(function(){return new Set()})
   .then(function(have){
-   let clashes=names.filter(function(n){return have.has(n)});
+   let low={};have.forEach(function(x){low[String(x).toLowerCase()]=1});
+   /* 仅英文大小写不同也视为同名（GBA 和 gba 是同一个文件夹），不能悄悄生成 (1) */
+   let clashes=names.filter(function(n){return low[String(n).toLowerCase()]});
    if(!clashes.length){startPaste('keep',list);return}
    return askPasteConflict(clashes).then(function(act){
     if(!act){PASTE_BUSY=false;st('Cancelled '+(mv?'move':'copy'));return}
     if(act==='skip'){
-     let rest=list.filter(function(p,i){return !have.has(names[i])});
+     let rest=list.filter(function(p,i){return !low[String(names[i]).toLowerCase()]});
      if(!rest.length){PASTE_BUSY=false;st('Skipped: the target folder already has items with those names');return}
      startPaste('keep',rest);return
     }
@@ -4309,7 +4368,7 @@ function sendChunk(url,blob,onProg){
 /* upload one file: ask how many bytes are on disk, then send the rest chunk by chunk */
 function upFile(x,t,ctx,mode){
  return new Promise(function(res){
-  let f=x.f,dir=dirOf(x.sub||'',t.path),size=x.size,name=x.final||x.name,qb=qbase(t.root,dir);
+  let f=x.f,rs=(x.rsub!=null?x.rsub:(x.sub||'')),dir=dirOf(rs,t.path),size=x.size,name=x.final||x.name,qb=qbase(t.root,dir);
   let tries=0,off=0;
   fetch('/upstart?'+qb+'&n='+encodeURIComponent(name)+'&size='+size
         +'&mode='+mode+'&resume='+(((x.got||0)>0)?1:0),{method:'POST'})
@@ -4376,18 +4435,31 @@ function runTask(t){
    /* folders are created lazily and target names snapshotted lazily: we no
       longer scan every sub-folder up front, so the conflict dialog pops up
       right away even for huge folder uploads */
-   let snaps={},made={'':1};
+   let snaps={},made={'':''},resolved={'':''};
    async function prep(sub){
     sub=sub||'';
-    if(snaps[sub])return;
-    let a=sub?sub.split('/').filter(Boolean):[],acc='';
+    if(Object.prototype.hasOwnProperty.call(resolved,sub)){
+     let r0=resolved[sub];
+     if(!snaps[r0])snaps[r0]=await lsNames(r0,t.root,t.path);
+     return r0}
+    let a=sub?sub.split('/').filter(Boolean):[],orig='',act='';
     for(let k=0;k<a.length;k++){
-     let parent=acc;acc=parent?parent+'/'+a[k]:a[k];
-     if(made[acc])continue;
-     await fetch('/mk?root='+encodeURIComponent(t.root)+'&p='+encodeURIComponent(dirOf(parent,t.path))
-      +'&n='+encodeURIComponent(a[k])).catch(function(){});
-     made[acc]=1}
-    snaps[sub]=await lsNames(sub,t.root,t.path)}
+     orig=orig?orig+'/'+a[k]:a[k];
+     let nm;
+     if(Object.prototype.hasOwnProperty.call(made,orig))nm=made[orig];
+     else{
+      nm=a[k];
+      try{
+       let r=await fetch('/mk?root='+encodeURIComponent(t.root)+'&p='+encodeURIComponent(dirOf(act,t.path))
+        +'&n='+encodeURIComponent(a[k]));
+       let j=await r.json();   /* 仅大小写不同视为同一个文件夹：服务端返回已有目录的真实名字 */
+       if(j&&j.ok&&j.name)nm=j.name
+      }catch(e){}
+      made[orig]=nm}
+     act=act?act+'/'+nm:nm}
+    resolved[sub]=act;
+    if(!snaps[act])snaps[act]=await lsNames(act,t.root,t.path);
+    return act}
    ctx.start();
    for(let i=0;i<t.files.length;i++){
     if(t.state!=='run')break;
@@ -4397,10 +4469,10 @@ function runTask(t){
     let mode='replace';
     /* a resumed file only has a .part, overwriting is expected, never ask again */
     let resuming=((x.got||0)>0);
-    let sd=x.sub||'';
-    if(!resuming)await prep(sd);
+    let sd=await prep(x.sub||'');
+    x.rsub=sd;
     if(t.state!=='run')break;
-    if(!resuming&&snaps[sd]&&snaps[sd].has(x.name)){
+    if(!resuming&&snaps[sd]&&snaps[sd].has(x.name.toLowerCase())){
      let act=policy;
      if(!act){let r=await askConflict((x.sub?x.sub+'/':'')+x.name);
       if(r.all)policy=t.policy=r.act;act=r.act}
@@ -4415,7 +4487,7 @@ function runTask(t){
     let r=await upFile(x,t,ctx,mode);
     if(t.state!=='run')break;
     if(r&&r.canceled){doCancelAll();return}
-    if(r.ok){if(r.name&&snaps[sd])snaps[sd].add(r.name)}
+    if(r.ok){if(r.name&&snaps[sd])snaps[sd].add(r.name.toLowerCase())}
     else{t.fail.push(x.name);if(SUM)SUM.fail++;ctx.loaded=0;
      upUI({title:'Upload error: '+r.error,pct:t.total?taskBytes(t)/t.total*100:0});
      await new Promise(s=>setTimeout(s,800))}
@@ -5670,10 +5742,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
             resume = (q.get("resume") or ["0"])[0] == "1"
             try:
                 if size == 0:                 # 空文件：直接落个空壳，不用传分片
-                    dest = os.path.join(p, name)
-                    if os.path.isdir(dest):
+                    actual0 = _ci_lookup(p, name)
+                    if actual0 is not None and (mode == "keep"
+                                                or os.path.isdir(os.path.join(p, actual0))):
                         name = _unique_name(p, name)
-                        dest = os.path.join(p, name)
+                    elif actual0 is not None:
+                        name = actual0
+                    dest = os.path.join(p, name)
                     with open(dest, "wb"):
                         pass
                     return self._json({"ok": True, "name": name, "have": 0,
@@ -5839,7 +5914,21 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     target = p if os.path.isdir(p) else os.path.dirname(p)
                     if not n:
                         return self._json({"ok": False, "error": T("名称无效", "invalid name")}, 400)
-                    os.mkdir(os.path.join(target, n))
+                    # 仅英文大小写不同视为同一个文件夹：复用已有目录，不再新建重名目录
+                    same = _ci_lookup(target, n)
+                    if same is not None:
+                        if os.path.isdir(os.path.join(target, same)):
+                            return self._json({"ok": True, "name": same})
+                        return self._json({"ok": False,
+                            "error": T("同名文件已存在", "a file with that name already exists")}, 409)
+                    try:
+                        os.mkdir(os.path.join(target, n))
+                    except FileExistsError:
+                        same = _ci_lookup(target, n)
+                        if same is None or not os.path.isdir(os.path.join(target, same)):
+                            raise
+                        return self._json({"ok": True, "name": same})
+                    return self._json({"ok": True, "name": n})
                 else:
                     if p == base:
                         return self._json({"ok": False, "error": T("不能操作根目录", "cannot act on the root folder")}, 400)

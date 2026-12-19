@@ -1616,8 +1616,7 @@ html.dark .bar select{background:#232c37;border-color:#33404e;color:#cfe0f2}
 <input id="ud" type="file" multiple webkitdirectory directory style="display:none" onchange="uploadDir(this)"></span>@@BKBTNS@@<span class="upbtns"><button onclick="document.getElementById('ur').click()" title="按游戏后缀自动归类到 roms/<机种>/ 目录">🎮 智能传游戏</button><input id="ur" type="file" multiple style="display:none" onchange="uploadRom(this)"></span>
 <input id="nd" placeholder="新文件夹名"><button onclick="mkdir()">新建文件夹</button>
 <button id="paste" class="off" disabled onclick="pasteClip()" title="先点某个文件的「复制」或「移动」">📋 粘贴</button>
-<span id="clipinfo" class="clipinfo"></span>
-<span id="st"></span><span class="droptip">或把文件 / 文件夹直接拖进页面</span></div>
+<span id="st"></span></div>
 <div class="bar sbar">
 <input id="sq" placeholder="🔍 搜索文件名…（含子目录）" autocomplete="off"
  onkeydown="if(event.key==='Enter'){event.preventDefault();doSearch()}else if(event.key==='Escape'){sresClose()}">
@@ -3108,8 +3107,7 @@ html.dark .bar select{background:#232c37;border-color:#33404e;color:#cfe0f2}
 <input id="ud" type="file" multiple webkitdirectory directory style="display:none" onchange="uploadDir(this)"></span>@@BKBTNS@@<span class="upbtns"><button onclick="document.getElementById('ur').click()" title="Auto-sort ROMs into roms/<system>/ by extension">🎮 Smart ROM</button><input id="ur" type="file" multiple style="display:none" onchange="uploadRom(this)"></span>
 <input id="nd" placeholder="New folder name"><button onclick="mkdir()">New folder</button>
 <button id="paste" class="off" disabled onclick="pasteClip()" title="Pick Copy or Move on a file first">📋 Paste</button>
-<span id="clipinfo" class="clipinfo"></span>
-<span id="st"></span><span class="droptip">or drag files / folders straight onto the page</span></div>
+<span id="st"></span></div>
 <div class="bar sbar">
 <input id="sq" placeholder="🔍 Search file names… (all subdirs)" autocomplete="off"
  onkeydown="if(event.key==='Enter'){event.preventDefault();doSearch()}else if(event.key==='Escape'){sresClose()}">

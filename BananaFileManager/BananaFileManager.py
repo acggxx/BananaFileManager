@@ -1665,10 +1665,10 @@ small{color:#888}
  transition:transform .18s linear;will-change:transform}
 #opbox .fn{margin-top:8px;color:#444;font-size:12px;line-height:1.45;white-space:normal;
  overflow-wrap:anywhere;word-break:break-word}
-#opbox .meta{display:flex;justify-content:space-between;align-items:flex-start;gap:10px;color:#777;font-size:12px;margin-top:4px;
+#opbox .meta{display:flex;justify-content:space-between;align-items:flex-start;gap:2px 10px;flex-wrap:wrap;color:#777;font-size:12px;margin-top:4px;
  font-variant-numeric:tabular-nums}
 #opbox .meta span:first-child{min-width:0;overflow-wrap:anywhere;word-break:break-word}
-#opbox .meta span:last-child{flex:none;white-space:nowrap}
+#opbox .meta span:last-child{flex:none;white-space:nowrap;margin-left:auto}
 #opbox .acts{display:none;gap:8px;margin-top:10px}
 #opbox .acts button{flex:1 1 0;padding:7px 8px;font-size:12.5px;border:1px solid #ccd2da;border-radius:8px;background:#f4f7fa;color:#33475b;cursor:pointer;font-family:inherit}
 #opbox .acts button:hover{background:#e9f0f8}
@@ -2111,7 +2111,7 @@ function opUpdate(j){
  else if(j.speed>512){
   let sp='约 '+fmt(j.speed)+'/s';
   if(j.eta!=null){let t=Number(j.eta);
-   sp+=' · 剩余约 '+(t>=60?Math.floor(t/60)+' 分 '+Math.round(t%60)+' 秒':t.toFixed(1)+' 秒')}
+   sp+=' · 剩余约 '+(t>=60?Math.floor(t/60)+' 分 '+Math.round(t%60)+' 秒':(t<1?'<1 秒':t.toFixed(1)+' 秒'))}
   OE.spd.textContent=sp;
  }else{
   let sec=Math.max(0.1,Number(j.elapsed||0)||((Date.now()-OP_T0)/1000));
@@ -3286,10 +3286,10 @@ small{color:#888}
  transition:transform .18s linear;will-change:transform}
 #opbox .fn{margin-top:8px;color:#444;font-size:12px;line-height:1.45;white-space:normal;
  overflow-wrap:anywhere;word-break:break-word}
-#opbox .meta{display:flex;justify-content:space-between;align-items:flex-start;gap:10px;color:#777;font-size:12px;margin-top:4px;
+#opbox .meta{display:flex;justify-content:space-between;align-items:flex-start;gap:2px 10px;flex-wrap:wrap;color:#777;font-size:12px;margin-top:4px;
  font-variant-numeric:tabular-nums}
 #opbox .meta span:first-child{min-width:0;overflow-wrap:anywhere;word-break:break-word}
-#opbox .meta span:last-child{flex:none;white-space:nowrap}
+#opbox .meta span:last-child{flex:none;white-space:nowrap;margin-left:auto}
 #opbox .acts{display:none;gap:8px;margin-top:10px}
 #opbox .acts button{flex:1 1 0;padding:7px 8px;font-size:12.5px;border:1px solid #ccd2da;border-radius:8px;background:#f4f7fa;color:#33475b;cursor:pointer;font-family:inherit}
 #opbox .acts button:hover{background:#e9f0f8}
@@ -3732,7 +3732,7 @@ function opUpdate(j){
  else if(j.speed>512){
   let sp='~ '+fmt(j.speed)+'/s';
   if(j.eta!=null){let t=Number(j.eta);
-   sp+=' · ETA '+(t>=60?Math.floor(t/60)+'m '+Math.round(t%60)+'s':t.toFixed(1)+'s')}
+   sp+=' · ETA '+(t>=60?Math.floor(t/60)+'m '+Math.round(t%60)+'s':(t<1?'<1s':t.toFixed(1)+'s'))}
   OE.spd.textContent=sp;
  }else{
   let sec=Math.max(0.1,Number(j.elapsed||0)||((Date.now()-OP_T0)/1000));

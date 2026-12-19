@@ -44,6 +44,8 @@ import socket
 import mimetypes
 import http.server
 import urllib.parse
+import tempfile
+import zipfile
 from http import HTTPStatus
 
 # ---------- 配置 ----------
@@ -776,7 +778,10 @@ def zip_write(out, items):
         emit(nb)
         emit(extra)
         crc = 0
-        if fp:
+        if isinstance(fp, (bytes, bytearray)):
+            crc = zlib.crc32(fp, 0)
+            emit(bytes(fp))
+        elif fp:
             # 严格只发 size 字节：打包过程中文件若在增长（如日志），
             # 多出来的部分会撑破 Content-Length 让客户端截断；变小则补零。
             remain = size
@@ -807,6 +812,290 @@ def zip_write(out, items):
     emit(struct.pack("<IIQI", 0x07064B50, 0, z64_off, 1))
     emit(struct.pack("<IHHHHIIH", 0x06054B50, 0, 0, 0xFFFF, 0xFFFF,
                      0xFFFFFFFF, 0xFFFFFFFF, 0))
+
+
+
+# ---------- 一键备份配置 / 一键导入配置（config backup & restore） ----------
+# 备份：把选中的目录按「相对卡根目录」的路径打进一个 zip（含 banana-backup.json 清单）。
+# 导入：把这种 zip 解压写回所选卡根目录，同名覆盖；只允许写入已知的备份类别顶层目录。
+BK_CACHE = {}          # (root_key, lang) -> (ts, groups)
+BK_TTL = 20.0
+BK_IMPORT_TOP = {
+    "roms", "store", "saves", "states", "saves_ra", "states_ra", "save",
+    "save_nnddss", "drastic", "bananads", "banana", "retroarch", "superdrastic",
+    "cheats", "shaders", "anbernic",
+}
+
+
+def _bk_skip_dir(name):
+    return name in ("__pycache__", "cert", ".cache", ".git")
+
+
+def _bk_skip_file(name):
+    n = name.lower()
+    return (n.endswith(".part") or n.endswith(".pid") or n.endswith(".log")
+            or ".log." in n or n.endswith(".pyc") or n in (".ds_store", "thumbs.db"))
+
+
+def _bk_tree_stats(path):
+    total = files = 0
+    for dp, dn, fn in os.walk(path):
+        dn[:] = [d for d in dn
+                 if not _bk_skip_dir(d) and not os.path.islink(os.path.join(dp, d))]
+        for f in fn:
+            if _bk_skip_file(f):
+                continue
+            fp = os.path.join(dp, f)
+            try:
+                st = os.stat(fp)
+            except OSError:
+                continue
+            if os.path.isfile(fp):
+                total += st.st_size
+                files += 1
+    return total, files
+
+
+def _bk_looks_save(name):
+    """存档相关目录判断：saves / states / save / nds-saves / save-backups / saves_RA …"""
+    low = name.lower()
+    if low in ("saves", "states", "save", "state"):
+        return True
+    for pre in ("save_", "save-", "saves_", "saves-", "state_", "state-", "states_", "states-",
+                "nds-saves", "nds_saves", "save-backup", "save_backup", "save-vault", "save_vault"):
+        if low.startswith(pre):
+            return True
+    for suf in ("-saves", "_saves", "-save", "_save", "-states", "_states", "-state", "_state"):
+        if low.endswith(suf):
+            return True
+    return False
+
+
+def backup_catalog(root_key, fresh=False):
+    """列出这张卡上可备份的分组（roms 按机种、cheats、shaders、store、存档）。
+    返回 groups 列表；卡不存在返回 None。"""
+    base = root_path(root_key)
+    if not base or not os.path.isdir(base):
+        return None
+    ck = (root_key, cur_lang())
+    now = time.time()
+    hit = BK_CACHE.get(ck)
+    if hit and not fresh and now - hit[0] < BK_TTL:
+        return hit[1]
+    try:
+        top = sorted(os.listdir(base))
+    except OSError:
+        top = []
+    dirs = [n for n in top
+            if os.path.isdir(os.path.join(base, n)) and not os.path.islink(os.path.join(base, n))]
+
+    def nested(prefix):
+        d = os.path.join(base, prefix)
+        if not os.path.isdir(d):
+            return []
+        try:
+            return [prefix + "/" + n for n in sorted(os.listdir(d))
+                    if os.path.isdir(os.path.join(d, n)) and not os.path.islink(os.path.join(d, n))]
+        except OSError:
+            return []
+
+    groups = []
+
+    def add_group(gid, label, desc, rels):
+        seen = set()
+        items = []
+        for rel in rels:
+            rel = (rel or "").strip("/")
+            if not rel or rel in seen:
+                continue
+            seen.add(rel)
+            full = os.path.join(base, *rel.split("/"))
+            if os.path.islink(full):
+                continue
+            if os.path.isdir(full):
+                sz, fc = _bk_tree_stats(full)
+            elif os.path.isfile(full) and not _bk_skip_file(os.path.basename(full)):
+                try:
+                    sz = os.path.getsize(full)
+                except OSError:
+                    continue
+                fc = 1
+            else:
+                continue
+            if fc <= 0:
+                continue
+            items.append({"path": rel, "name": rel, "size": sz, "files": fc})
+        if items:
+            groups.append({"id": gid, "label": label, "desc": desc, "items": items})
+
+    # ROMs：每个机种子目录一项，可按机种勾选（只列出有文件的机种）
+    rom_items = []
+    rname = next((n for n in dirs if n.lower() == "roms"), None)
+    if rname:
+        rd = os.path.join(base, rname)
+        try:
+            subs = sorted(os.listdir(rd))
+        except OSError:
+            subs = []
+        for sn in subs:
+            sp = os.path.join(rd, sn)
+            if not os.path.isdir(sp) or os.path.islink(sp):
+                continue
+            sz, fc = _bk_tree_stats(sp)
+            if fc <= 0:
+                continue
+            rom_items.append({"path": rname + "/" + sn, "name": sn, "size": sz, "files": fc})
+        rom_items.sort(key=lambda x: (-x["size"], x["name"].lower()))
+    if rom_items:
+        groups.append({
+            "id": "roms",
+            "label": T("游戏 ROM（可按机种选）", "Game ROMs (pick systems)"),
+            "desc": T("只备份勾选的机种", "only ticked systems are packed"),
+            "items": rom_items,
+        })
+
+    # 金手指
+    cheats = ["bananads/cheats", "drastic/cheats", "drastic/usrcheat.dat",
+              "banana/cheats", "retroarch/cheats", "cheats"]
+    for n in dirs:
+        if "cheat" in n.lower() and n.lower() != "bananads":
+            cheats.append(n)
+    for pre in ("banana", "bananads", "drastic", "retroarch"):
+        for rel in nested(pre):
+            if "cheat" in rel.split("/")[-1].lower():
+                cheats.append(rel)
+    add_group("cheats", T("金手指", "Cheats"), T("金手指数据库 / 配置", "cheat databases / config"),
+              cheats)
+
+    # 着色器
+    shaders = ["banana/shaders", "retroarch/shaders", "shaders"]
+    for n in dirs:
+        if "shader" in n.lower():
+            shaders.append(n)
+    for pre in ("banana", "retroarch", "drastic", "anbernic"):
+        for rel in nested(pre):
+            if "shader" in rel.split("/")[-1].lower():
+                shaders.append(rel)
+    add_group("shaders", T("着色器（Shader）", "Shaders"),
+              T("画面滤镜 / 着色器配置", "shader / filter presets"), shaders)
+
+    # 商店与应用
+    add_group("store", T("商店与应用（store）", "Store & apps (store)"),
+              T("应用、目录、图标与商店数据", "apps, catalog, icons and store data"), ["store"])
+
+    # 存档相关（包括但不限于 saves、nds-saves、save-backups、save-vault、states 等）
+    saves = ["saves", "states", "banana/nds-saves", "banana/save-backups", "banana/save-vault",
+             "save", "save_nnddss", "saves_RA", "states_RA",
+             "drastic/backup", "drastic/savestates", "anbernic/backup"]
+    for n in dirs:
+        if _bk_looks_save(n):
+            saves.append(n)
+    for pre in ("banana", "bananads", "drastic", "retroarch", "superdrastic"):
+        for rel in nested(pre):
+            if _bk_looks_save(rel.split("/")[-1]):
+                saves.append(rel)
+    add_group("saves", T("存档与即时存档", "Saves & save states"),
+              T("自动列出这张卡上的存档相关目录", "every save-related folder found on this card"),
+              saves)
+
+    BK_CACHE[ck] = (now, groups)
+    return groups
+
+
+def bk_plan_add(base, full, items):
+    """把 full（目录或文件）按相对 base 的路径加入 zip 计划；跳过日志 / .part / 缓存。"""
+    if os.path.isdir(full) and not os.path.islink(full):
+        for dirpath, dirnames, filenames in os.walk(full):
+            dirnames[:] = sorted(d for d in dirnames
+                                 if not _bk_skip_dir(d) and not os.path.islink(os.path.join(dirpath, d)))
+            kept = [f for f in sorted(filenames) if not _bk_skip_file(f)]
+            for fn in kept:
+                fp = os.path.join(dirpath, fn)
+                try:
+                    st = os.stat(fp)
+                except OSError:
+                    continue
+                if not os.path.isfile(fp):
+                    continue
+                arc = os.path.relpath(fp, base).replace(os.sep, "/")
+                items.append((arc, fp, st.st_size, st.st_mtime))
+            if not kept and not dirnames:
+                arc = os.path.relpath(dirpath, base).replace(os.sep, "/") + "/"
+                try:
+                    mt = os.stat(dirpath).st_mtime
+                except OSError:
+                    mt = time.time()
+                items.append((arc, None, 0, mt))
+    elif os.path.isfile(full):
+        fn = os.path.basename(full)
+        if not _bk_skip_file(fn):
+            try:
+                st = os.stat(full)
+            except OSError:
+                return
+            arc = os.path.relpath(full, base).replace(os.sep, "/")
+            items.append((arc, full, st.st_size, st.st_mtime))
+
+
+def bk_extract(zip_path, base):
+    """把备份 zip 解压进 base（卡根目录），同名覆盖；返回统计与清单。"""
+    files = dirs = skipped = 0
+    total_bytes = 0
+    manifest = None
+    with zipfile.ZipFile(zip_path) as zf:
+        for zi in zf.infolist():
+            raw = (zi.filename or "").replace("\\", "/")
+            parts = [p for p in raw.split("/") if p not in ("", ".")]
+            if len(parts) == 1 and parts[0].lower() == "banana-backup.json" and not raw.endswith("/"):
+                try:
+                    if zi.file_size <= (1 << 20):
+                        manifest = json.loads(zf.read(zi).decode("utf-8", "replace"))
+                except Exception:
+                    manifest = None
+                continue
+            if not parts or any(p == ".." for p in parts):
+                skipped += 1
+                continue
+            if parts[0].lower() not in BK_IMPORT_TOP:
+                skipped += 1
+                continue
+            dest = os.path.realpath(os.path.join(base, *parts))
+            babs = os.path.realpath(base)
+            if dest != babs and not dest.startswith(babs + os.sep):
+                skipped += 1
+                continue
+            if raw.endswith("/") or zi.is_dir():
+                try:
+                    os.makedirs(dest, exist_ok=True)
+                    dirs += 1
+                except OSError:
+                    skipped += 1
+                continue
+            if os.path.isdir(dest):
+                skipped += 1
+                continue
+            part = dest + ".part"
+            try:
+                os.makedirs(os.path.dirname(dest), exist_ok=True)
+                with zf.open(zi) as src, open(part, "wb") as out:
+                    shutil.copyfileobj(src, out, 1024 * 1024)
+                os.replace(part, dest)
+                try:
+                    mt = time.mktime(zi.date_time + (0, 0, -1))
+                    os.utime(dest, (mt, mt))
+                except (OSError, OverflowError, ValueError):
+                    pass
+                files += 1
+                total_bytes += zi.file_size
+            except OSError:
+                skipped += 1
+                try:
+                    if os.path.exists(part):
+                        os.remove(part)
+                except OSError:
+                    pass
+    return {"ok": True, "files": files, "dirs": dirs, "bytes": total_bytes,
+            "skipped": skipped, "manifest": manifest}
 
 
 # ---------- 复制 / 移动（掌机内部直接搬，数据不经过浏览器） ----------
@@ -3958,6 +4247,296 @@ rsMaybe();
 </script></body></html>"""
 
 
+
+# ---------- 页面上的「一键备份配置 / 一键导入配置」弹窗（中英通用，文字走 T()） ----------
+def backup_ui_html():
+    bkt = {
+        "scan": T("正在扫描可备份的目录…", "Scanning backup folders…"),
+        "empty": T("这张卡上没有找到可备份的目录", "Nothing to back up on this card"),
+        "selInfo": T("已选 %d 项 · %s", "%d selected · %s"),
+        "none": T("未选择任何内容", "Nothing selected"),
+        "pick": T("请先勾选要备份的内容", "Tick something to back up first"),
+        "starting": T("已开始打包下载 … 保存好浏览器下载的 zip 即可",
+                      "Packaging and downloading … keep the zip your browser saves"),
+        "err": T("操作失败", "Something went wrong"),
+        "net": T("网络错误或连接中断", "Network error or connection lost"),
+        "noFile": T("请先选择备份 zip 文件", "Choose a backup zip file first"),
+        "confirm": T("将把备份写入 %s 的根目录，同名文件会被覆盖，继续吗？",
+                     "Restore this backup onto %s? Files with the same name will be overwritten. Continue?"),
+        "uploading": T("上传中…", "Uploading…"),
+        "extracting": T("上传完成，正在解压导入…", "Uploaded; extracting…"),
+        "done": T("导入完成：%d 个文件（%s）", "Restore complete: %d files (%s)"),
+        "skipped": T("，跳过 %d 项", ", skipped %d"),
+        "from": T("备份时间 %s", "backup from %s"),
+        "big": T("所选内容约 %s，打包下载会比较慢，继续吗？",
+                 "Selected content is about %s; packaging and downloading may take a while. Continue?"),
+        "card1": T("卡1 /data", "Card 1 /data"),
+        "card2": T("卡2 /run/sd2", "Card 2 /run/sd2"),
+    }
+    title = T("💾 配置备份与导入", "💾 Config backup &amp; restore")
+    close_t = T("关闭", "Close")
+    tab_exp = T("💾 一键备份配置", "💾 One-click backup")
+    tab_imp = T("📥 一键导入配置", "📥 One-click restore")
+    src = T("来源卡：", "Source card:")
+    dst = T("导入到：", "Restore to:")
+    scan = T("正在扫描可备份的目录…", "Scanning backup folders…")
+    none = T("未选择任何内容", "Nothing selected")
+    go = T("⬇ 打包并下载备份 ZIP", "⬇ Package &amp; download ZIP")
+    imp_hint = T(
+        "选择之前用「一键备份配置」生成的 zip（或相同结构的 zip）。按 zip 里的相对路径解压写入所选卡根目录，同名文件会被覆盖。",
+        "Choose a zip made by One-click backup (or any zip with the same layout). It is extracted into the chosen card's root using the paths inside; files with the same name are overwritten.")
+    im_go = T("⬆ 开始导入", "⬆ Start restore")
+    css = """<style>
+#bkbox{position:fixed;inset:0;background:rgba(20,30,45,.5);display:none;align-items:center;justify-content:center;z-index:130;padding:10px}
+#bkbox.on{display:flex}
+#bkbox .bkw{background:#fff;color:#1a2b3c;border-radius:12px;width:min(620px,100%);max-height:92vh;display:flex;flex-direction:column;box-shadow:0 18px 50px #0005;overflow:hidden}
+#bkbox .bkhd{display:flex;align-items:center;justify-content:space-between;padding:12px 14px 8px;font-weight:700;font-size:15px}
+#bkbox .bkx{border:1px solid #ccd2da;background:#f4f7fa;color:#1a2b3c;border-radius:8px;padding:4px 10px;cursor:pointer;font-size:14px}
+#bkbox .bktabs{display:flex;gap:6px;padding:0 14px 8px}
+#bkbox .bktabs button{flex:1 1 0;padding:8px 6px;font-size:13px;border:1px solid #ccd2da;background:#f4f7fa;color:#33475b;border-radius:8px;cursor:pointer}
+#bkbox .bktabs button.on{background:#3a7bd5;border-color:#3a7bd5;color:#fff;font-weight:700}
+#bkbox .bkp{padding:4px 14px 10px;overflow:auto;flex:1 1 auto;min-height:0}
+#bkbox .bkrow{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px;font-size:13px;color:#33475b}
+#bkbox .bkrow select{padding:6px 8px;border:1px solid #ccd2da;border-radius:6px;background:#fff;color:#1a2b3c;font-size:13px}
+#bkbox .bksum{margin-left:auto;font-size:12px;color:#5a6a7a;font-variant-numeric:tabular-nums}
+#bkbox .bklist{border:1px solid #e2e8ef;border-radius:8px;padding:2px 8px 6px;max-height:46vh;overflow:auto;background:#fbfcfe}
+#bkbox .bkg{padding:6px 0;border-bottom:1px solid #eef2f6}
+#bkbox .bkg:last-child{border-bottom:none}
+#bkbox .bkgh{display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:13px;cursor:pointer}
+#bkbox .bkhint{font-size:12px;color:#6b7a89}
+#bkbox .bkh2{margin:2px 0 8px;line-height:1.55}
+#bkbox .bkiw{display:flex;flex-wrap:wrap;gap:5px 10px;padding:5px 0 0 20px}
+#bkbox .bki{display:inline-flex;align-items:center;gap:5px;font-size:12.5px;color:#33475b;cursor:pointer;background:#f1f5f9;border:1px solid #e2e8ef;border-radius:7px;padding:4px 8px}
+#bkbox .bki .bks{color:#7a8ea1;font-size:11.5px;white-space:nowrap}
+#bkbox .bkmany{max-height:168px;overflow:auto;padding-right:4px}
+#bkbox .bkacts{display:flex;align-items:center;gap:8px;margin-top:10px;flex-wrap:wrap}
+#bkbox .bkacts .bkhint{flex:1 1 120px;min-width:0}
+#bkbox .bkacts button.pri{background:#3a7bd5;border:1px solid #3a7bd5;color:#fff;border-radius:8px;padding:9px 14px;font-size:13px;cursor:pointer;font-weight:600}
+#bkbox .bkacts button.pri:hover{background:#2f6ac0}
+#bkbox .bkacts button.pri:disabled{opacity:.55;cursor:not-allowed}
+#bkbox input[type=file]{width:100%;padding:8px;border:1px dashed #b9c6d3;border-radius:8px;background:#f7fafc;color:#33475b;font-size:12.5px;box-sizing:border-box}
+#bkbox .bkinfo{margin-top:8px;font-size:12.5px;color:#33475b;word-break:break-all}
+#bkbox .bkprog{display:none;height:10px;background:#e6ecf2;border-radius:6px;overflow:hidden;margin-top:8px}
+#bkbox .bkprog.on{display:block}
+#bkbox .bkprog>div{height:100%;width:0;background:#3a7bd5;transition:width .15s linear}
+#bkbox .bkres{margin-top:8px;font-size:12.5px;color:#2e7d32;line-height:1.55;word-break:break-word}
+#bkbox .bkres.err{color:#c0392b}
+html.dark #bkbox .bkw{background:#1a212a;color:#eaf0f6}
+html.dark #bkbox .bkx,html.dark #bkbox .bktabs button{background:#222b36;border-color:#33404e;color:#cfe0f2}
+html.dark #bkbox .bktabs button.on{background:#3a7bd5;border-color:#3a7bd5;color:#fff}
+html.dark #bkbox .bkrow,html.dark #bkbox .bki,html.dark #bkbox .bkinfo{color:#c9d6e3}
+html.dark #bkbox .bkrow select{background:#131a22;border-color:#2f3a47;color:#eaf0f6}
+html.dark #bkbox .bklist{background:#141a21;border-color:#2c3642}
+html.dark #bkbox .bkg{border-bottom-color:#26303b}
+html.dark #bkbox .bki{background:#1e2731;border-color:#2f3a47}
+html.dark #bkbox .bki .bks,html.dark #bkbox .bksum,html.dark #bkbox .bkhint{color:#8fa0b3}
+html.dark #bkbox input[type=file]{background:#131a22;border-color:#3a4a5c;color:#cfe0f2}
+html.dark #bkbox .bkprog{background:#26303b}
+html.dark #bkbox .bkres{color:#8bd49c}
+html.dark #bkbox .bkres.err{color:#ef8a80}
+@media (max-width:520px){
+ #bkbox{padding:6px}
+ #bkbox .bkw{max-height:96vh}
+ #bkbox .bklist{max-height:40vh}
+ #bkbox .bkiw{padding-left:6px;gap:5px 6px}
+ #bkbox .bki{font-size:12px;padding:5px 7px}
+}
+</style>"""
+    html_ui = """
+<div id="bkbox" role="dialog" aria-modal="true">
+ <div class="bkw">
+  <div class="bkhd"><span>__TITLE__</span><button class="bkx" onclick="bkClose()" title="__CLOSE__">✕</button></div>
+  <div class="bktabs">
+    <button id="bktabExp" class="on" onclick="bkTab('exp')">__TAB_EXP__</button>
+    <button id="bktabImp" onclick="bkTab('imp')">__TAB_IMP__</button>
+  </div>
+  <div id="bkExp" class="bkp">
+    <div class="bkrow"><label for="bkRoot">__SRC__</label>
+      <select id="bkRoot" onchange="bkRootChange()"><option value="card1">__CARD1__</option><option value="card2">__CARD2__</option></select>
+      <span id="bkSum" class="bksum">__NONE__</span></div>
+    <div id="bkList" class="bklist"><div class="bkhint">__SCAN__</div></div>
+    <div class="bkacts"><span id="bkMsg" class="bkhint"></span><button class="pri" id="bkGo" onclick="bkDownload()">__GO__</button></div>
+  </div>
+  <div id="bkImp" class="bkp" style="display:none">
+    <div class="bkrow"><label for="imRoot">__DST__</label>
+      <select id="imRoot"><option value="card1">__CARD1__</option><option value="card2">__CARD2__</option></select></div>
+    <div class="bkhint bkh2">__IMPHINT__</div>
+    <input type="file" id="imFile" accept=".zip,application/zip,application/x-zip-compressed" onchange="imPick()">
+    <div id="imInfo" class="bkinfo"></div>
+    <div id="imBarWrap" class="bkprog"><div id="imBar"></div></div>
+    <div id="imRes" class="bkres"></div>
+    <div class="bkacts"><span id="imMsg" class="bkhint"></span><button class="pri" id="imGo" onclick="imStart()">__IMGO__</button></div>
+  </div>
+ </div>
+</div>
+"""
+    html_ui = (html_ui.replace("__TITLE__", title).replace("__CLOSE__", close_t)
+               .replace("__TAB_EXP__", tab_exp).replace("__TAB_IMP__", tab_imp)
+               .replace("__SRC__", src).replace("__DST__", dst)
+               .replace("__CARD1__", bkt["card1"]).replace("__CARD2__", bkt["card2"])
+               .replace("__SCAN__", scan).replace("__NONE__", none)
+               .replace("__GO__", go).replace("__IMPHINT__", imp_hint).replace("__IMGO__", im_go))
+    js = r"""<script>
+(function(){
+const BKT=__BKT__;
+let IMBUSY=false, IMPFILE=null;
+const BKC={};
+function $(id){return document.getElementById(id)}
+function bkEsc(s){return String(s).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]})}
+function bkFmt(n){if(n<1024)return n.toFixed(0)+' B';if(n<1048576)return (n/1024).toFixed(1)+' KB';if(n<1073741824)return (n/1048576).toFixed(1)+' MB';return (n/1073741824).toFixed(2)+' GB'}
+function bkSel(st){return st.sel}
+window.bkOpen=function(tab){
+ $('bkbox').classList.add('on');
+ const r=(typeof R!=='undefined'&&R)?R:'card1';
+ $('bkRoot').value=r; $('imRoot').value=r;
+ bkTab(tab||'exp'); bkLoadRoot();
+};
+window.bkClose=function(){$('bkbox').classList.remove('on')};
+window.bkTab=function(t){
+ $('bkExp').style.display=(t==='exp'?'':'none');
+ $('bkImp').style.display=(t==='imp'?'':'none');
+ $('bktabExp').classList.toggle('on',t==='exp');
+ $('bktabImp').classList.toggle('on',t==='imp');
+};
+window.bkRootChange=function(){bkLoadRoot()};
+function bkAllPaths(d){let a=[];(d.groups||[]).forEach(g=>g.items.forEach(i=>a.push(i.path)));return a}
+function bkLoadRoot(){
+ const root=$('bkRoot').value;
+ if(BKC[root]){bkRender(root);return}
+ $('bkList').innerHTML='<div class="bkhint">'+bkEsc(BKT.scan)+'</div>';
+ fetch('/api/backup/list?root='+encodeURIComponent(root),{cache:'no-store'})
+  .then(function(r){return r.json()})
+  .then(function(j){
+   if(!j||!j.ok){$('bkList').innerHTML='<div class="bkhint">'+bkEsc((j&&j.error)||BKT.err)+'</div>';return}
+   const valid=new Set(bkAllPaths(j));
+   const sel=new Set();
+   let saved=null; try{saved=JSON.parse(localStorage.getItem('bfm.bk.'+root)||'null')}catch(e){}
+   if(Array.isArray(saved)){saved.forEach(function(p){if(valid.has(p))sel.add(p)})}
+   else{(j.groups||[]).forEach(function(g){if(g.id!=='roms')g.items.forEach(function(i){sel.add(i.path)})})}
+   BKC[root]={data:j,sel:sel};
+   bkRender(root);
+  })
+  .catch(function(){$('bkList').innerHTML='<div class="bkhint">'+bkEsc(BKT.net)+'</div>'});
+}
+function bkSave(root){
+ const st=BKC[root]; if(!st)return;
+ try{localStorage.setItem('bfm.bk.'+root,JSON.stringify(Array.from(st.sel)))}catch(e){}
+}
+function bkRender(root){
+ const st=BKC[root]; if(!st)return;
+ const d=st.data, sel=st.sel;
+ let h='';
+ if(!d.groups||!d.groups.length)h='<div class="bkhint">'+bkEsc(BKT.empty)+'</div>';
+ (d.groups||[]).forEach(function(g){
+  const all=g.items.length>0&&g.items.every(function(i){return sel.has(i.path)});
+  h+='<div class="bkg">';
+  h+='<label class="bkgh"><input type="checkbox" class="bkgck" data-g="'+bkEsc(g.id)+'"'+(all?' checked':'')+' onchange="bkGroup(this)"><b>'+bkEsc(g.label)+'</b>'+(g.desc?'<span class="bkhint">'+bkEsc(g.desc)+'</span>':'')+'</label>';
+  h+='<div class="bkiw'+(g.items.length>10?' bkmany':'')+'">';
+  g.items.forEach(function(i){
+   h+='<label class="bki"><input type="checkbox" class="bkck" data-p="'+bkEsc(i.path)+'"'+(sel.has(i.path)?' checked':'')+' onchange="bkPick(this)"><span class="bkn">'+bkEsc(i.name)+'</span><span class="bks">'+bkFmt(i.size)+(i.files?' · '+i.files:'')+'</span></label>';
+  });
+  h+='</div></div>';
+ });
+ $('bkList').innerHTML=h;
+ bkSync(root);
+}
+function bkSync(root){
+ const st=BKC[root]; if(!st)return;
+ const d=st.data, sel=st.sel;
+ document.querySelectorAll('#bkList .bkgck').forEach(function(c){
+  const g=(d.groups||[]).find(function(x){return x.id===c.dataset.g});
+  if(!g)return;
+  const on=g.items.filter(function(i){return sel.has(i.path)}).length;
+  c.checked=on>0&&on===g.items.length;
+  c.indeterminate=on>0&&on<g.items.length;
+ });
+ let n=0,total=0;
+ (d.groups||[]).forEach(function(g){g.items.forEach(function(i){if(sel.has(i.path)){n++;total+=i.size}})});
+ $('bkSum').textContent=n?BKT.selInfo.replace('%d',n).replace('%s',bkFmt(total)):BKT.none;
+}
+window.bkGroup=function(el){
+ const root=$('bkRoot').value, st=BKC[root]; if(!st)return;
+ const g=(st.data.groups||[]).find(function(x){return x.id===el.dataset.g}); if(!g)return;
+ g.items.forEach(function(i){if(el.checked)st.sel.add(i.path);else st.sel.delete(i.path)});
+ bkSave(root); bkRender(root);
+};
+window.bkPick=function(el){
+ const root=$('bkRoot').value, st=BKC[root]; if(!st)return;
+ if(el.checked)st.sel.add(el.dataset.p); else st.sel.delete(el.dataset.p);
+ bkSave(root); bkSync(root);
+};
+window.bkDownload=function(){
+ const root=$('bkRoot').value, st=BKC[root]; if(!st)return;
+ const paths=[]; let total=0;
+ (st.data.groups||[]).forEach(function(g){g.items.forEach(function(i){if(st.sel.has(i.path)){paths.push(i.path);total+=i.size}})}) ;
+ if(!paths.length){$('bkMsg').textContent=BKT.pick;return}
+ if(total>1073741824&&!window.confirm(BKT.big.replace('%s',bkFmt(total))))return;
+ let u='/api/backup?root='+encodeURIComponent(root);
+ paths.forEach(function(p){u+='&p='+encodeURIComponent(p)});
+ $('bkMsg').textContent=BKT.starting;
+ try{if(typeof st==='function')st(BKT.starting)}catch(e){}
+ try{document.getElementById('zipframe').src=u}catch(e){}
+};
+window.imPick=function(){
+ const f=$('imFile').files&&$('imFile').files[0];
+ IMPFILE=f||null;
+ $('imRes').textContent=''; $('imRes').className='bkres';
+ if(f){$('imInfo').textContent=f.name+' · '+bkFmt(f.size); $('imMsg').textContent='';}
+ else{$('imInfo').textContent='';}
+};
+function imMsg(t){$('imMsg').textContent=t||''}
+function imRes(t,err){const e=$('imRes'); e.textContent=t||''; e.className='bkres'+(err?' err':'')}
+window.imStart=function(){
+ if(IMBUSY)return;
+ if(!IMPFILE){imMsg(BKT.noFile);return}
+ const root=$('imRoot').value;
+ const label=(root==='card2'?BKT.card2:BKT.card1);
+ if(!window.confirm(BKT.confirm.replace('%s',label)))return;
+ IMBUSY=true; $('imGo').disabled=true; $('imRes').textContent='';
+ $('imBarWrap').classList.add('on'); $('imBar').style.width='0%';
+ imMsg(BKT.uploading+' 0%');
+ const xhr=new XMLHttpRequest();
+ xhr.open('POST','/api/restore?root='+encodeURIComponent(root));
+ xhr.setRequestHeader('Content-Type','application/zip');
+ xhr.upload.onprogress=function(e){
+  if(e.lengthComputable&&e.total>0){
+   const p=Math.min(100,Math.floor(e.loaded*100/e.total));
+   $('imBar').style.width=p+'%';
+   imMsg(p>=100?BKT.extracting:(BKT.uploading+' '+p+'%'));
+  }
+ };
+ xhr.upload.onload=function(){$('imBar').style.width='100%'; imMsg(BKT.extracting)};
+ xhr.onload=function(){
+  IMBUSY=false; $('imGo').disabled=false;
+  let j=null; try{j=JSON.parse(xhr.responseText)}catch(e){}
+  if(!j||!j.ok){
+   $('imBarWrap').classList.remove('on');
+   const m=(j&&j.error)||(BKT.err+' HTTP '+xhr.status);
+   imMsg(''); imRes(m,true);
+   try{if(typeof st==='function')st(m)}catch(e){}
+   return;
+  }
+  delete BKC[root];
+  $('imBarWrap').classList.remove('on');
+  let t=BKT.done.replace('%d',j.files).replace('%s',bkFmt(j.bytes||0));
+  if(j.skipped)t+=BKT.skipped.replace('%d',j.skipped);
+  if(j.manifest&&j.manifest.created)t+=' · '+BKT.from.replace('%s',j.manifest.created);
+  imMsg(''); imRes(t,false);
+  try{if(typeof st==='function')st(t)}catch(e){}
+  try{if(typeof navTo==='function')navTo(location.href,true)}catch(e){}
+ };
+ xhr.onerror=function(){
+  IMBUSY=false; $('imGo').disabled=false; $('imBarWrap').classList.remove('on');
+  imMsg(''); imRes(BKT.net,true);
+  try{if(typeof st==='function')st(BKT.net)}catch(e){}
+ };
+ xhr.send(IMPFILE);
+};
+})();
+</script>"""
+    return css + html_ui + js.replace("__BKT__", json.dumps(bkt, ensure_ascii=False))
+
+
 def render_index(root_key, rel, entries, msg="", app=False):
     roots_html = ""
     relclean = (rel or "").strip("/")
@@ -4068,6 +4647,14 @@ def render_index(root_key, rel, entries, msg="", app=False):
                % (root_key, urllib.parse.quote(rel), "zh" if en else "en",
                   T("切换到英文界面", "Switch to Chinese"),
                   T("English", "中文")))
+    bk_btns = ('<button class="wk" id="bkb" onclick="bkOpen(\'exp\')" title="%s">💾 %s</button>'
+               '<button class="wk" id="bki" onclick="bkOpen(\'imp\')" title="%s">📥 %s</button>'
+               % (T("一键备份配置：选择卡和内容，打包成 zip 下载",
+                    "One-click backup: choose a card and what to pack into a zip"),
+                  T("备份配置", "Backup"),
+                  T("一键导入配置：选择备份 zip 并恢复到卡里",
+                    "One-click restore: pick a backup zip and extract it onto a card"),
+                  T("导入配置", "Restore")))
     tpl = TPL_EN if en else TPL_ZH
 
     return (tpl.replace("@@ROOTS@@", roots_html)
@@ -4078,9 +4665,10 @@ def render_index(root_key, rel, entries, msg="", app=False):
                .replace("@@MAXUP@@", human_size(MAX_UPLOAD))
                .replace("@@ADDRS@@", addr_html)
                .replace("@@SHARE@@", "" if app else share_html)
-               .replace("@@LANGSW@@", lang_sw)
+               .replace("@@LANGSW@@", lang_sw + bk_btns)
                .replace("@@ROOTJS@@", json.dumps(root_key))
-               .replace("@@PATHJS@@", json.dumps(rel)))
+               .replace("@@PATHJS@@", json.dumps(rel))
+               .replace("</body></html>", backup_ui_html() + "</body></html>"))
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -4137,6 +4725,118 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(b)))
         self.end_headers()
         self.wfile.write(b)
+
+    def _api_backup_list(self, root_key, q):
+        cat = backup_catalog(root_key, fresh=((q.get("fresh") or [""])[0] == "1"))
+        if cat is None:
+            return self._json({"ok": False, "error": T("这张卡没有插入或目录不存在",
+                                                      "that card is not inserted or its folder is missing")}, 404)
+        return self._json({"ok": True, "root": root_key, "groups": cat})
+
+    def _api_backup_zip(self, root_key, q):
+        base = root_path(root_key)
+        cat = backup_catalog(root_key)
+        if base is None or cat is None:
+            return self._json({"ok": False, "error": T("这张卡没有插入或目录不存在",
+                                                      "that card is not inserted or its folder is missing")}, 404)
+        allowed = set()
+        for g in cat:
+            for it in g["items"]:
+                allowed.add(it["path"])
+        picked = []
+        for raw in (q.get("p") or []):
+            rel = (raw or "").strip("/")
+            if rel in allowed and rel not in picked:
+                picked.append(rel)
+        if not picked:
+            return self._json({"ok": False, "error": T("没有选择要备份的内容",
+                                                      "nothing selected to back up")}, 400)
+        items = []
+        for rel in picked:
+            full = real_path(root_key, rel)
+            if full and os.path.exists(full):
+                bk_plan_add(base, full, items)
+        if not items:
+            return self._json({"ok": False, "error": T("选中的目录里没有可备份的文件",
+                                                      "the selected folders have no files to back up")}, 404)
+        manifest = {
+            "format": "banana-config-backup",
+            "version": 1,
+            "app": self.server_version,
+            "card": root_key,
+            "created": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "items": picked,
+        }
+        mb = json.dumps(manifest, ensure_ascii=False, indent=2).encode("utf-8")
+        items.append(("banana-backup.json", mb, len(mb), time.time()))
+        total = zip_total(items)
+        fn = "BananaBackup-%s-%s.zip" % (root_key, time.strftime("%Y%m%d-%H%M%S"))
+        self.send_response(200)
+        self.send_header("Content-Type", "application/zip")
+        self.send_header("Content-Disposition", 'attachment; filename="%s"' % fn)
+        self.send_header("Content-Length", str(total))
+        self.end_headers()
+        try:
+            zip_write(self.wfile, items)
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            pass
+
+    def _api_restore(self, root_key):
+        base = root_path(root_key)
+        if base is None or not os.path.isdir(base):
+            return self._json({"ok": False, "error": T("这张卡没有插入或目录不存在",
+                                                      "that card is not inserted or its folder is missing")}, 404)
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = 0
+        if length <= 0:
+            return self._json({"ok": False, "error": T("没有收到备份文件",
+                                                      "no backup file received")}, 400)
+        if length > MAX_UPLOAD:
+            return self._json({"ok": False, "error": T(
+                "备份文件过大（上限 %s）", "backup file too large (limit %s)") % human_size(MAX_UPLOAD)}, 413)
+        try:
+            sv = os.statvfs(STATE_DIR)
+            free = sv.f_bavail * sv.f_frsize
+        except (AttributeError, OSError):
+            free = 0
+        if free and length + (64 << 20) > free:
+            return self._json({"ok": False, "error": T(
+                "掌机临时空间不足，无法接收这个备份",
+                "not enough free space on the handheld to receive this backup")}, 507)
+        tmp = None
+        try:
+            with tempfile.NamedTemporaryFile(dir=STATE_DIR, prefix="restore-", suffix=".zip",
+                                             delete=False) as tf:
+                tmp = tf.name
+                got = 0
+                while got < length:
+                    b = self.rfile.read(min(256 * 1024, length - got))
+                    if not b:
+                        break
+                    tf.write(b)
+                    got += len(b)
+            if got < length:
+                return self._json({"ok": False, "error": T("上传中断，请重试",
+                                                          "upload interrupted, please retry")}, 400)
+            try:
+                res = bk_extract(tmp, base)
+            except zipfile.BadZipFile:
+                return self._json({"ok": False, "error": T("不是有效的 zip 备份文件",
+                                                          "not a valid zip backup file")}, 400)
+            for k in list(BK_CACHE):
+                if k[0] == root_key:
+                    BK_CACHE.pop(k, None)
+            return self._json(res)
+        except Exception as e:
+            return self._json({"ok": False, "error": T("导入失败：%s", "restore failed: %s") % e}, 500)
+        finally:
+            if tmp:
+                try:
+                    os.remove(tmp)
+                except OSError:
+                    pass
 
     def do_POST(self):
         if not check_auth(self):
@@ -4196,6 +4896,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             except (BrokenPipeError, ConnectionResetError):
                 pass
             return
+
+        if u.path == "/api/restore":
+            return self._api_restore(root_key)
 
         if u.path == "/up":
             p = real_path(root_key, rel)
@@ -4374,6 +5077,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if u.path == "/api/hud/status":
             # 掌机下屏 HUD 轮询：当前传输进度 / 速度 / 是否连接着浏览器
             return self._json(hud_status())
+
+        if u.path == "/api/backup/list":
+            return self._api_backup_list(root_key, q)
+
+        if u.path == "/api/backup":
+            return self._api_backup_zip(root_key, q)
 
         if u.path == "/search":
             # 文件名搜索：递归扫当前目录（勾「整张卡」时 p 传空）

@@ -811,16 +811,37 @@ def main():
             rect(gx, 0, 1, 480, P["GRID"])
         box(24, 20, 592, 440, P["CARD"], P["BORDER"], 2)
 
-    def _battery_pill(rect, box, text, info):
-        """上屏右上角电量胶囊：电池图标（按百分比填充）+ 百分比；
-        充电 / 充满绿色并叠闪电，放电且 ≤15% 红色，其余正常色。"""
+    def _battery_pill(rect, box, text, info, tw=None):
+        """上屏右上角电量胶囊：电池图标（按百分比填充）+ 状态标签 + 百分比。
+        充电中显示金色 ⚡ 与「充电中」并整块变绿；充满显示「已充满」（绿色）；
+        放电且 ≤15% 红色并标「低电」，其余正常色。胶囊宽度按文字自适应并靠右。"""
         P = PAL
         pct = max(0, min(100, int(info.get("pct", 0))))
         charging = bool(info.get("charging"))
         full = bool(info.get("full"))
         low = bool(info.get("low"))
         col = P["GREEN"] if (charging or full) else (P["RED"] if low else P["BODY"])
-        x, y, w, h = 488, 49, 96, 34
+        tag = T("充电中", "Charging") if charging else (
+            T("已充满", "Full") if full else (T("低电", "Low") if low else ""))
+        parts = []
+        if charging:
+            parts.append(("bolt", "⚡"))
+        if tag:
+            parts.append(("tag", tag))
+        parts.append(("pct", "%d%%" % pct))
+
+        def _lw(s):
+            if not tw:
+                return len(s) * 10.0
+            try:
+                return tw(fsmall, s)[0] / fs
+            except Exception:
+                return len(s) * 10.0
+
+        gap = 4
+        inner = sum(_lw(s) for _k, s in parts) + gap * (len(parts) - 1)
+        w = max(96, int(round(9 + 28 + 6 + inner + 8)))
+        x, y, h = 584 - w, 49, 34
         box(x, y, w, h, P["PANEL"], col if (charging or full or low) else P["EDGE"], 1)
         bx, by = x + 9, y + 9
         rect(bx, by, 28, 16, col)               # 电池外框
@@ -829,19 +850,23 @@ def main():
         fw = int(round(24 * pct / 100.0))
         if fw > 0:
             rect(bx + 2, by + 2, fw, 12, col)
-        if charging:                            # 闪电（金色像素条）
-            for dx, dy, bw, bh in ((7, 3, 1, 4), (6, 4, 1, 3), (5, 5, 2, 2),
-                                   (4, 6, 5, 3), (5, 9, 2, 2), (6, 10, 1, 2),
-                                   (5, 11, 1, 2), (4, 12, 1, 2)):
-                rect(bx + dx, by + dy, bw, bh, P["GOLD"])
-        text(fsmall, "%d%%" % pct, bx + 40, y + 7, col)
+        if charging:                            # 电池内闪电（金色像素行）
+            for dy_, dx_, bw_ in ((2, 10, 3), (3, 9, 3), (4, 8, 3), (5, 7, 3),
+                                  (6, 5, 7), (7, 8, 3), (8, 7, 3), (9, 6, 3),
+                                  (10, 5, 3), (11, 4, 3)):
+                rect(bx + dx_, by + dy_, bw_, 1, P["GOLD"])
+        tx = bx + 28 + 6
+        for i, (kind, s) in enumerate(parts):
+            c = P["GOLD"] if kind == "bolt" else col
+            text(fsmall, s, tx, y + 7, c)
+            tx += _lw(s) + (gap if i < len(parts) - 1 else 0)
 
-    def _head(rect, box, text, right_txt, batt=None):
+    def _head(rect, box, text, right_txt, batt=None, tw=None):
         P = PAL
         box(44, 40, 552, 52, P["PANEL"], P["EDGE"], 2)
         text(fbig, "BananaFileManager", 64, 44, P["GOLD"])
         if batt and batt.get("ok"):
-            _battery_pill(rect, box, text, batt)
+            _battery_pill(rect, box, text, batt, tw)
         else:
             text(fsmall, right_txt, 576, 56, P["GRAY"], right=True)
 
@@ -893,7 +918,7 @@ def main():
         rect, box, text, fit, tw = T_
         P = PAL
         _bg(rect, box)
-        _head(rect, box, text, T("无线文件传输", "Wi-Fi File Server"), batt)
+        _head(rect, box, text, T("无线文件传输", "Wi-Fi File Server"), batt, tw)
 
         # 服务状态 + 防休眠
         box(44, 102, 356, 50, P["PANEL"], P["TEAL"] if state_on else P["EDGE"], 2)

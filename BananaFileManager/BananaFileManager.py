@@ -2741,12 +2741,20 @@ function runTask(t){
  return (async function(){
   let skip=0;
   try{
-   let dirs=[...new Set(t.files.map(function(x){return x.sub}).filter(Boolean))];
-   await ensureDirs(dirs,t.root,t.path);
-   /* 每个目标目录取一次文件名快照，上传前就能判断重名 */
-   let snaps={};
-   for(let d of [...new Set(t.files.map(function(x){return x.sub||''}))])
-    snaps[d]=await lsNames(d,t.root,t.path);
+   /* 目录边传边建、目标目录文件名边传边取：不再一上来就把整个文件夹的所有
+      子目录和列表全扫一遍，重名询问第一下就能弹出来（大文件夹不用干等） */
+   let snaps={},made={'':1};
+   async function prep(sub){
+    sub=sub||'';
+    if(snaps[sub])return;
+    let a=sub?sub.split('/').filter(Boolean):[],acc='';
+    for(let k=0;k<a.length;k++){
+     let parent=acc;acc=parent?parent+'/'+a[k]:a[k];
+     if(made[acc])continue;
+     await fetch('/mk?root='+encodeURIComponent(t.root)+'&p='+encodeURIComponent(dirOf(parent,t.path))
+      +'&n='+encodeURIComponent(a[k])).catch(function(){});
+     made[acc]=1}
+    snaps[sub]=await lsNames(sub,t.root,t.path)}
    ctx.start();
    for(let i=0;i<t.files.length;i++){
     if(t.state!=='run')break;
@@ -2756,7 +2764,10 @@ function runTask(t){
     let mode='replace';
     /* 续传的文件只有 .part，本来就该覆盖，不用再问一遍 */
     let resuming=((x.got||0)>0);
-    if(!resuming&&snaps[x.sub]&&snaps[x.sub].has(x.name)){
+    let sd=x.sub||'';
+    if(!resuming)await prep(sd);
+    if(t.state!=='run')break;
+    if(!resuming&&snaps[sd]&&snaps[sd].has(x.name)){
      let act=policy;
      if(!act){let r=await askConflict((x.sub?x.sub+'/':'')+x.name);
       if(r.all)policy=t.policy=r.act;act=r.act}
@@ -2771,7 +2782,7 @@ function runTask(t){
     let r=await upFile(x,t,ctx,mode);
     if(t.state!=='run')break;
     if(r&&r.canceled){doCancelAll();return}
-    if(r.ok){if(r.name&&snaps[x.sub])snaps[x.sub].add(r.name)}
+    if(r.ok){if(r.name&&snaps[sd])snaps[sd].add(r.name)}
     else{t.fail.push(x.name);if(SUM)SUM.fail++;ctx.loaded=0;
      upUI({title:'上传出错：'+r.error,pct:t.total?taskBytes(t)/t.total*100:0});
      await new Promise(s=>setTimeout(s,800))}
@@ -4362,12 +4373,21 @@ function runTask(t){
  return (async function(){
   let skip=0;
   try{
-   let dirs=[...new Set(t.files.map(function(x){return x.sub}).filter(Boolean))];
-   await ensureDirs(dirs,t.root,t.path);
-   /* snapshot each target folder once so conflicts are known before sending */
-   let snaps={};
-   for(let d of [...new Set(t.files.map(function(x){return x.sub||''}))])
-    snaps[d]=await lsNames(d,t.root,t.path);
+   /* folders are created lazily and target names snapshotted lazily: we no
+      longer scan every sub-folder up front, so the conflict dialog pops up
+      right away even for huge folder uploads */
+   let snaps={},made={'':1};
+   async function prep(sub){
+    sub=sub||'';
+    if(snaps[sub])return;
+    let a=sub?sub.split('/').filter(Boolean):[],acc='';
+    for(let k=0;k<a.length;k++){
+     let parent=acc;acc=parent?parent+'/'+a[k]:a[k];
+     if(made[acc])continue;
+     await fetch('/mk?root='+encodeURIComponent(t.root)+'&p='+encodeURIComponent(dirOf(parent,t.path))
+      +'&n='+encodeURIComponent(a[k])).catch(function(){});
+     made[acc]=1}
+    snaps[sub]=await lsNames(sub,t.root,t.path)}
    ctx.start();
    for(let i=0;i<t.files.length;i++){
     if(t.state!=='run')break;
@@ -4377,7 +4397,10 @@ function runTask(t){
     let mode='replace';
     /* a resumed file only has a .part, overwriting is expected, never ask again */
     let resuming=((x.got||0)>0);
-    if(!resuming&&snaps[x.sub]&&snaps[x.sub].has(x.name)){
+    let sd=x.sub||'';
+    if(!resuming)await prep(sd);
+    if(t.state!=='run')break;
+    if(!resuming&&snaps[sd]&&snaps[sd].has(x.name)){
      let act=policy;
      if(!act){let r=await askConflict((x.sub?x.sub+'/':'')+x.name);
       if(r.all)policy=t.policy=r.act;act=r.act}
@@ -4392,7 +4415,7 @@ function runTask(t){
     let r=await upFile(x,t,ctx,mode);
     if(t.state!=='run')break;
     if(r&&r.canceled){doCancelAll();return}
-    if(r.ok){if(r.name&&snaps[x.sub])snaps[x.sub].add(r.name)}
+    if(r.ok){if(r.name&&snaps[sd])snaps[sd].add(r.name)}
     else{t.fail.push(x.name);if(SUM)SUM.fail++;ctx.loaded=0;
      upUI({title:'Upload error: '+r.error,pct:t.total?taskBytes(t)/t.total*100:0});
      await new Promise(s=>setTimeout(s,800))}

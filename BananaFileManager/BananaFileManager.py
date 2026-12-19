@@ -78,6 +78,7 @@ SESSIONS = {}  # token -> (user, last_seen)
 # 下屏 HUD 轮询 /api/hud/status 画进度条；触摸「继续传输 / 取消传输」走
 # /api/hud/cmd 写一条控制命令，浏览器每 0.8 秒轮询 /upctl 取命令执行。
 XFER_LOCK = threading.RLock()
+LOCAL_COND = threading.Condition(XFER_LOCK)   # 机内复制的暂停 / 继续 / 取消通知
 XFER = {}                    # 目标 .part 的绝对路径 -> 会话 dict
 XFER_POLL = {"ts": 0.0}      # 浏览器最近一次 /upctl 轮询时间（判断浏览器是否还连着）
 XFER_DONE = {"t": 0.0}       # 最近一次传完（HUD 用来闪一下「传输完成」）
@@ -87,6 +88,10 @@ HUD_CTL_TTL = 6.0
 
 class UploadCanceled(Exception):
     """HUD 点了取消：分片读到一半就停，由 /upchunk 删掉 .part 并如实回报。"""
+
+
+class TransferCanceled(Exception):
+    """机内复制 / 移动被取消：停在当前 1MB 块，已写的半成品由 transfer 清理。"""
 
 
 def _xfer_clean(s, now):
@@ -186,19 +191,25 @@ def _local_begin(op, root_key, rel, src, dst_root, dst_rel, batch_i=0, batch_tot
            "bytes": int(total), "size": max(1, int(total)), "have": 0,
            "files_total": files, "files_done": 0,
            "batch_i": max(0, int(batch_i or 0)), "batch_total": max(0, int(batch_total or 0)),
-           "started": now, "updated": now, "last_prog": now,
-           "samples": [(now, 0)]}
+           "paused": False, "cancel": False, "started": now,
+           "updated": now, "last_prog": now, "samples": [(now, 0)]}
     with XFER_LOCK:
         LOCAL_JOB = job
     return job
 
 
 def _local_progress(job, n):
-    """复制回调：每写完一块记字节数，HUD / 浮窗据此算百分比和速度。"""
+    """复制回调：每写完一块记字节数并检查暂停 / 取消。
+    返回 False 表示要中止（_copy_file 会抛 TransferCanceled）。"""
     now = time.time()
     with XFER_LOCK:
         if not job.get("active"):
-            return
+            return False
+        while job.get("paused") and not job.get("cancel"):
+            LOCAL_COND.wait(timeout=0.25)
+            now = time.time()
+        if job.get("cancel") or not job.get("active"):
+            return False
         job["have"] = min(int(job.get("size", 1)), int(job.get("have", 0)) + int(n))
         job["updated"] = now
         job["last_prog"] = now
@@ -207,6 +218,16 @@ def _local_progress(job, n):
         cut = now - 3.2
         while len(pts) > 2 and pts[0][0] < cut:
             pts.pop(0)
+    return True
+
+
+def _local_file_done(job):
+    """每复制完一个文件 +1（HUD / 浮窗显示文件计数）。"""
+    with XFER_LOCK:
+        if job.get("active"):
+            job["files_done"] = min(int(job.get("files_total") or 0) or 1 << 30,
+                                    int(job.get("files_done", 0)) + 1)
+            job["updated"] = time.time()
 
 
 def _local_finish(job, ok=True):
@@ -234,16 +255,23 @@ def _local_status(now):
             return None
         size = max(1, int(job.get("size", 1)))
         have = max(0, min(int(job.get("have", 0)), size))
-        spd = _xfer_speed(job, now)
-        return {"state": "run", "kind": "local", "op": job.get("op", "copy"),
+        paused = bool(job.get("paused"))
+        spd = 0.0 if paused else _xfer_speed(job, now)
+        if not paused and spd <= 0 and have > 0:
+            # 采样还不够 3 秒或很久没有新块时用平均速度兜底，别让浮窗一直停在「正在计算速度…」
+            el = max(0.05, now - float(job.get("started", now) or now))
+            spd = have / el
+        return {"state": "paused" if paused else "run", "kind": "local",
+                "op": job.get("op", "copy"),
                 "name": job.get("name", ""), "dir": job.get("dir", ""),
                 "size": size, "have": have, "pct": round(have * 100.0 / size, 1),
                 "speed": round(spd, 1),
                 "eta": round((size - have) / spd, 1) if spd > 1 and have < size else None,
-                "runs": 1, "paused": 0, "browser": True,
+                "runs": 1, "paused": 1 if paused else 0, "browser": True,
                 "files_total": job.get("files_total", 0),
                 "files_done": job.get("files_done", 0),
-                "batch_i": job.get("batch_i", 0), "batch_total": job.get("batch_total", 0)}
+                "batch_i": job.get("batch_i", 0), "batch_total": job.get("batch_total", 0),
+                "elapsed": round(max(0.0, now - float(job.get("started", now) or now)), 1)}
 
 
 def _hud_ctl_set(act):
@@ -300,7 +328,11 @@ def hud_status():
                "size": 0, "have": 0, "pct": 0.0, "speed": 0.0, "eta": None,
                "runs": len(runs), "paused": len(paused),
                "browser": now - XFER_POLL["ts"] < 4.0, "done": done}
-        if pick:
+        loc = _local_status(now)
+        # 正在跑的机内复制 / 移动优先于暂停的上传会话显示；上传确实在传时仍显示上传
+        if loc and not runs:
+            out.update(loc)
+        elif pick:
             s, stt, spd = pick
             size = max(1, int(s.get("size", 0)))
             have = max(0, min(int(s.get("have", 0)), size))
@@ -309,10 +341,6 @@ def hud_status():
                         "speed": round(spd, 1), "kind": "upload",
                         "eta": round((size - have) / spd, 1)
                         if spd > 1 and have < size else None})
-        else:
-            loc = _local_status(now)
-            if loc:
-                out.update(loc)
         return out
 
 
@@ -322,9 +350,32 @@ def hud_control(act):
     with XFER_LOCK:
         if act not in ("pause", "resume", "cancel"):
             return {"ok": False, "reason": "bad"}
+        states = {d: _xfer_state(s, now) for d, s in XFER.items()}
+        upload_running = any(v == "run" for v in states.values())
+        loc = LOCAL_JOB if (LOCAL_JOB and LOCAL_JOB.get("active")) else None
+        if loc and not upload_running:
+            if act == "pause":
+                if loc.get("paused"):
+                    return {"ok": True, "queued": True}
+                loc["paused"] = True
+                loc["updated"] = now
+                return {"ok": True, "queued": True}
+            if act == "resume":
+                if not loc.get("paused"):
+                    return {"ok": False, "reason": "running"}
+                loc["paused"] = False
+                loc["updated"] = loc["last_prog"] = time.time()
+                loc["samples"] = [(loc["last_prog"], int(loc.get("have", 0)))]
+                LOCAL_COND.notify_all()
+                return {"ok": True, "queued": True}
+            # cancel
+            loc["cancel"] = True
+            loc["paused"] = False
+            loc["updated"] = now
+            LOCAL_COND.notify_all()
+            return {"ok": True, "queued": True}
         if not XFER:
             return {"ok": False, "reason": "idle"}
-        states = {d: _xfer_state(s, now) for d, s in XFER.items()}
         if act == "cancel":
             # 没在传（暂停/断线）的直接把 .part 清掉，不等浏览器
             for dest in list(XFER):
@@ -820,6 +871,10 @@ def zip_write(out, items):
 # 导入：把这种 zip 解压写回所选卡根目录，同名覆盖；只允许写入已知的备份类别顶层目录。
 BK_CACHE = {}          # (root_key, lang) -> (ts, groups)
 BK_TTL = 20.0
+RESTORE_TMP = {}       # token -> {"path", "ts", "name", "size"}  (inspect 后待恢复的临时 zip)
+RESTORE_LOCK = threading.Lock()
+RESTORE_TTL = 3600.0
+RESTORE_KEEP = 4
 BK_IMPORT_TOP = {
     "roms", "store", "saves", "states", "saves_ra", "states_ra", "save",
     "save_nnddss", "drastic", "bananads", "banana", "retroarch", "superdrastic",
@@ -1002,6 +1057,111 @@ def backup_catalog(root_key, fresh=False):
     return groups
 
 
+def _restore_prune(now=None):
+    """清掉过期的临时备份 zip，并只保留最近几个。"""
+    now = time.time() if now is None else now
+    drop = []
+    with RESTORE_LOCK:
+        for k, v in list(RESTORE_TMP.items()):
+            if now - float(v.get("ts", 0)) > RESTORE_TTL:
+                drop.append(RESTORE_TMP.pop(k))
+        if len(RESTORE_TMP) > RESTORE_KEEP:
+            old = sorted(RESTORE_TMP.items(), key=lambda kv: kv[1].get("ts", 0))
+            for k, v in old[:len(RESTORE_TMP) - RESTORE_KEEP]:
+                RESTORE_TMP.pop(k, None)
+                drop.append(v)
+    for v in drop:
+        try:
+            os.remove(v.get("path", ""))
+        except OSError:
+            pass
+
+
+def bk_import_classify(parts):
+    """把 zip 里的路径分类到 (group_id, item_prefix, item_name)；
+    与备份目录的勾选粒度保持一致（roms/机种、banana/cheats、saves 等）。"""
+    top = parts[0]
+    low_top = top.lower()
+    if low_top == "roms":
+        if len(parts) >= 2:
+            return "roms", top + "/" + parts[1], parts[1]
+        return "roms", top, top
+    sec = parts[1] if len(parts) >= 2 else ""
+    low_sec = sec.lower()
+    nested = top if top in ("banana", "bananads", "drastic", "retroarch", "anbernic", "superdrastic") else ""
+    # 金手指
+    if "cheat" in low_top or (nested and ("cheat" in low_sec or (top == "drastic" and low_sec == "usrcheat.dat"))):
+        item = (top + "/" + sec) if (nested and sec) else top
+        return "cheats", item, item
+    # 着色器
+    if "shader" in low_top or (nested in ("banana", "retroarch", "drastic", "anbernic") and "shader" in low_sec):
+        item = (top + "/" + sec) if (nested and sec) else top
+        return "shaders", item, item
+    if low_top == "store":
+        return "store", top, top
+    # 存档 / 其余系统配置目录
+    if nested and sec:
+        item = top + "/" + sec
+        return "saves", item, item
+    return "saves", top, top
+
+
+def bk_zip_preview(zip_path):
+    """读取备份 zip 的条目，返回与备份页一致的勾选分组（只列能导入的路径）。"""
+    order = ["roms", "cheats", "shaders", "store", "saves"]
+    labels = {
+        "roms": (T("游戏 ROM（可按机种选）", "Game ROMs (pick systems)"),
+                 T("只导入勾选的机种", "only ticked systems are restored")),
+        "cheats": (T("金手指", "Cheats"), T("金手指数据库 / 配置", "cheat databases / config")),
+        "shaders": (T("着色器（Shader）", "Shaders"), T("画面滤镜 / 着色器配置", "shader / filter presets")),
+        "store": (T("商店与应用（store）", "Store & apps (store)"),
+                  T("应用、目录、图标与商店数据", "apps, catalog, icons and store data")),
+        "saves": (T("存档与即时存档", "Saves & save states"),
+                  T("存档、即时存档及相关目录", "saves, save states and related folders")),
+    }
+    groups = {g: {} for g in order}
+    manifest = None
+    total_files = 0
+    total_bytes = 0
+    with zipfile.ZipFile(zip_path) as zf:
+        for zi in zf.infolist():
+            raw = (zi.filename or "").replace("\\", "/")
+            parts = [p for p in raw.split("/") if p not in ("", ".")]
+            if len(parts) == 1 and parts[0].lower() == "banana-backup.json" and not raw.endswith("/"):
+                try:
+                    if zi.file_size <= (1 << 20):
+                        manifest = json.loads(zf.read(zi).decode("utf-8", "replace"))
+                except Exception:
+                    manifest = None
+                continue
+            if not parts or any(p == ".." for p in parts):
+                continue
+            if parts[0].lower() not in BK_IMPORT_TOP:
+                continue
+            if raw.endswith("/") or zi.is_dir():
+                continue
+            gid, item, nm = bk_import_classify(parts)
+            sz = max(0, int(zi.file_size or 0))
+            rec = groups[gid].setdefault(item, {"path": item, "name": nm, "size": 0, "files": 0})
+            rec["size"] += sz
+            rec["files"] += 1
+            total_files += 1
+            total_bytes += sz
+    out_groups = []
+    for gid in order:
+        items = list(groups[gid].values())
+        if not items:
+            continue
+        if gid == "roms":
+            items.sort(key=lambda x: (-x["size"], x["name"].lower()))
+        else:
+            items.sort(key=lambda x: x["path"].lower())
+        lab, desc = labels[gid]
+        out_groups.append({"id": gid, "label": lab, "desc": desc, "items": items})
+    return {"groups": out_groups, "manifest": manifest,
+            "files": total_files, "bytes": total_bytes}
+
+
 def bk_plan_add(base, full, items):
     """把 full（目录或文件）按相对 base 的路径加入 zip 计划；跳过日志 / .part / 缓存。"""
     if os.path.isdir(full) and not os.path.islink(full):
@@ -1037,8 +1197,20 @@ def bk_plan_add(base, full, items):
             items.append((arc, full, st.st_size, st.st_mtime))
 
 
-def bk_extract(zip_path, base):
-    """把备份 zip 解压进 base（卡根目录），同名覆盖；返回统计与清单。"""
+def _bk_in_only(rel, only, is_dir=False):
+    if only is None:
+        return True
+    for s in only:
+        if rel == s or rel.startswith(s + "/"):
+            return True
+        if is_dir and s.startswith(rel + "/"):
+            return True
+    return False
+
+
+def bk_extract(zip_path, base, only=None):
+    """把备份 zip 解压进 base（卡根目录），同名覆盖；only 给定时只解压这些前缀下的条目。
+    返回统计与清单。"""
     files = dirs = skipped = 0
     total_bytes = 0
     manifest = None
@@ -1058,6 +1230,9 @@ def bk_extract(zip_path, base):
                 continue
             if parts[0].lower() not in BK_IMPORT_TOP:
                 skipped += 1
+                continue
+            rel = "/".join(parts)
+            if not _bk_in_only(rel, only, is_dir=(raw.endswith("/") or zi.is_dir())):
                 continue
             dest = os.path.realpath(os.path.join(base, *parts))
             babs = os.path.realpath(base)
@@ -1110,60 +1285,94 @@ def _unique_path(full):
     return os.path.join(d, "%s (%d)%s" % (base, int(time.time()), ext))
 
 
-def _copy_file(src, dst, progress=None):
+def _copy_file(src, dst, progress=None, on_file=None):
     with open(src, "rb") as fi, open(dst, "wb") as fo:
         while True:
             buf = fi.read(1024 * 1024)
             if not buf:
                 break
             fo.write(buf)
-            if progress:
-                progress(len(buf))
+            if progress and progress(len(buf)) is False:
+                raise TransferCanceled()
     try:
         shutil.copystat(src, dst)  # 卡是 FAT32/exFAT，权限位可能设不上，忽略
     except OSError:
         pass
+    if on_file:
+        on_file()
 
 
-def _copy_file_atomic(src, dst, progress=None):
+def _copy_file_atomic(src, dst, progress=None, on_file=None):
     """replace 模式用：先写 <dst>.part 再原子替换，复制中途出错不会把原文件写残。"""
     part = dst + ".part"
     try:
-        _copy_file(src, part, progress=progress)
+        _copy_file(src, part, progress=progress, on_file=None)
         os.replace(part, dst)
-    except OSError:
+    except BaseException:
         try:
-            os.remove(part)
+            if os.path.exists(part):
+                os.remove(part)
         except OSError:
             pass
         raise
+    if on_file:
+        on_file()
 
 
-def _copy_tree(src, dst, replace=False, progress=None):
+def _copy_tree(src, dst, replace=False, progress=None, on_file=None, state=None):
     """递归复制。不用 shutil.copytree：它在 FAT 卡上会因 copystat 报错半途而废。
-    replace=True：目标里同名文件覆盖；同名文件夹合并（保留目标里多出来的文件）。"""
+    replace=True：目标里同名文件覆盖；同名文件夹合并（保留目标里多出来的文件）。
+    state 记录本次新建的文件 / 目录，取消时只清理这些，不动目标里原有内容。"""
+    if state is None:
+        state = {"files": [], "dirs": []}
+    existed = os.path.isdir(dst)
     os.makedirs(dst, exist_ok=True)
+    if not existed and dst not in state["dirs"]:
+        state["dirs"].append(dst)
     for entry in os.scandir(src):
         s, d = entry.path, os.path.join(dst, entry.name)
         try:
             if entry.is_dir(follow_symlinks=False):
                 if replace and os.path.exists(d) and not os.path.isdir(d):
                     os.remove(d)
-                _copy_tree(s, d, replace, progress=progress)
+                _copy_tree(s, d, replace, progress=progress, on_file=on_file, state=state)
             elif entry.is_file(follow_symlinks=False):
                 if replace and os.path.isdir(d) and not os.path.islink(d):
                     shutil.rmtree(d)
-                if replace:
-                    _copy_file_atomic(s, d, progress=progress)
+                if not replace:
+                    if not os.path.exists(d):
+                        state["files"].append(d)
+                    _copy_file(s, d, progress=progress, on_file=on_file)
                 else:
-                    _copy_file(s, d, progress=progress)
+                    existed_file = os.path.exists(d)
+                    if not existed_file:
+                        state["files"].append(d)
+                    _copy_file_atomic(s, d, progress=progress, on_file=on_file)
+        except TransferCanceled:
+            raise
         except OSError:
             continue  # 单个坏文件跳过，别让整次复制白干
 
 
-def transfer(src, dest_dir, move=False, mode="keep", progress=None):
+def _cleanup_created(state):
+    for f in reversed(state.get("files") or []):
+        try:
+            if os.path.exists(f):
+                os.remove(f)
+        except OSError:
+            pass
+    for d in reversed(state.get("dirs") or []):
+        try:
+            if os.path.isdir(d):
+                os.rmdir(d)
+        except OSError:
+            pass
+
+
+def transfer(src, dest_dir, move=False, mode="keep", progress=None, on_file=None):
     """把 src（文件或目录）搬进 dest_dir。返回最终文件名；mode=skip 跳过时返回 None。
-    mode: keep=重名自动改成 xxx (1)；replace=覆盖同名文件（文件夹合并）；skip=重名跳过。"""
+    mode: keep=重名自动改成 xxx (1)；replace=覆盖同名文件（文件夹合并）；skip=重名跳过。
+    取消（TransferCanceled）时清理本次写出的半成品，源文件原样保留。"""
     if mode not in ("keep", "replace", "skip"):
         mode = "keep"
     name = os.path.basename(src.rstrip(os.sep))
@@ -1190,14 +1399,30 @@ def transfer(src, dest_dir, move=False, mode="keep", progress=None):
     if is_dir:
         if mode == "replace" and os.path.exists(dest) and not os.path.isdir(dest):
             os.remove(dest)
-        _copy_tree(src, dest, replace=(mode == "replace"), progress=progress)
+        state = {"files": [], "dirs": []}
+        try:
+            _copy_tree(src, dest, replace=(mode == "replace"), progress=progress,
+                       on_file=on_file, state=state)
+        except TransferCanceled:
+            _cleanup_created(state)
+            raise
     else:
         if mode == "replace" and os.path.isdir(dest) and not os.path.islink(dest):
             shutil.rmtree(dest)
-        if mode == "replace":
-            _copy_file_atomic(src, dest, progress=progress)
-        else:
-            _copy_file(src, dest, progress=progress)
+        dest_existed = os.path.exists(dest)
+        try:
+            if mode == "replace":
+                _copy_file_atomic(src, dest, progress=progress, on_file=on_file)
+            else:
+                _copy_file(src, dest, progress=progress, on_file=on_file)
+        except TransferCanceled:
+            if not dest_existed:
+                try:
+                    if os.path.exists(dest):
+                        os.remove(dest)
+                except OSError:
+                    pass
+            raise
     if move:
         if is_dir:
             shutil.rmtree(src)
@@ -1444,6 +1669,11 @@ small{color:#888}
  font-variant-numeric:tabular-nums}
 #opbox .meta span:first-child{min-width:0;overflow-wrap:anywhere;word-break:break-word}
 #opbox .meta span:last-child{flex:none;white-space:nowrap}
+#opbox .acts{display:none;gap:8px;margin-top:10px}
+#opbox .acts button{flex:1 1 0;padding:7px 8px;font-size:12.5px;border:1px solid #ccd2da;border-radius:8px;background:#f4f7fa;color:#33475b;cursor:pointer;font-family:inherit}
+#opbox .acts button:hover{background:#e9f0f8}
+#opbox .acts button.danger{color:#c0392b;border-color:#e0b4ae}
+#opbox .acts button.danger.arm{background:#c0392b;border-color:#c0392b;color:#fff}
 #opbox.done{border-color:#bfe3c3}#opbox.done .fill{background:#43a047}#opbox.done .pct{color:#2e7d32}
 #opbox.err{border-color:#e6b3ae}#opbox.err .fill{background:#c0392b}#opbox.err .pct{color:#c0392b}
 @media (max-width:760px){#opbox{left:8px;right:8px;bottom:calc(76px + env(safe-area-inset-bottom));width:auto;max-width:none}}
@@ -1532,6 +1762,10 @@ html.dark #opbox .hd{color:#dfe6ee}
 html.dark #opbox .track{background:#232c37}
 html.dark #opbox .fn{color:#c7d3df}
 html.dark #opbox .meta{color:#8b9aab}
+html.dark #opbox .acts button{background:#232c37;border-color:#33404e;color:#cfe0f2}
+html.dark #opbox .acts button:hover{background:#2b3746}
+html.dark #opbox .acts button.danger{color:#ef8a80;border-color:#5a3a3a}
+html.dark #opbox .acts button.danger.arm{background:#a93226;border-color:#a93226;color:#fff}
 html.dark #rsbox,html.dark #cfbox{background:rgba(4,7,10,.62)}
 html.dark #rsbox .rs,html.dark #cfbox .cf{background:#1a212a;box-shadow:0 18px 50px #0009}
 html.dark #rsbox .rsh,html.dark #cfbox .cfh{color:#eaf0f6}
@@ -1664,6 +1898,7 @@ html.dark .bar select{background:#232c37;border-color:#33404e;color:#cfe0f2}
   <div class="fn" id="opfn"></div>
   <div class="meta"><span id="opdir"></span><span id="optm"></span></div>
   <div class="meta"><span id="opsize"></span><span id="opspd"></span></div>
+  <div class="acts" id="opacts"><button id="oppause" type="button" onclick="opCmd(OP_PAUSED?'resume':'pause')">⏸ 暂停</button><button id="opcancel" type="button" class="danger" onclick="opAskCancel()">✕ 取消复制</button></div>
 </div>
 <div id="pcbox"><div class="cf">
   <div class="cfh" id="pctitle">⚠️ 目标文件夹里已有同名项</div>
@@ -1803,54 +2038,127 @@ function renderPaste(){
    m.textContent=(CLIP.mode==='move')?'📋 粘贴（移动）':'📋 粘贴'}
   else{m.disabled=true;m.classList.add('off');m.textContent='📋 粘贴'}}
 }
-/* 机内复制 / 移动：右下角进度浮窗 + 重名覆盖询问 */
+/* 机内复制 / 移动：右下角进度浮窗 + 重名覆盖询问（切目录不中断，刷新后可自动重新挂上） */
 const OE={box:document.getElementById('opbox'),t:document.getElementById('opt'),
  pct:document.getElementById('oppct'),fill:document.getElementById('opfill'),
  fn:document.getElementById('opfn'),dir:document.getElementById('opdir'),
  tm:document.getElementById('optm'),size:document.getElementById('opsize'),
- spd:document.getElementById('opspd')};
-let OP_POLL=null,OP_I=0,OP_TOTAL=0,OP_T0=0;
+ spd:document.getElementById('opspd'),acts:document.getElementById('opacts'),
+ pause:document.getElementById('oppause'),cancel:document.getElementById('opcancel')};
+let OP_POLL=null,OP_I=0,OP_TOTAL=0,OP_T0=0,OP_WATCH=false,OP_MV=false,OP_PAUSED=false,OP_ARM=0;
+function opActive(){return PASTE_BUSY||OP_WATCH}
 function opSetPct(x){
  x=Math.max(0,Math.min(100,x));
  OE.pct.textContent=Math.floor(x)+'%';
  OE.fill.style.transform='scaleX('+(x/100).toFixed(3)+')';
 }
+function opSyncAct(){
+ let active=opActive();
+ if(!OE.acts)return;
+ OE.acts.style.display=active?'flex':'none';
+ if(!active)return;
+ let arm=OP_ARM>Date.now();
+ if(OE.pause)OE.pause.textContent=OP_PAUSED?'▶ 继续':'⏸ 暂停';
+ if(OE.cancel){OE.cancel.textContent=arm?'确认取消？':(OP_MV?'✕ 取消移动':'✕ 取消复制');
+  OE.cancel.classList.toggle('arm',arm)}
+}
+function opCmd(act){
+ if(act==='cancel'){OP_ARM=0;opSyncAct()}
+ fetch('/api/hud/cmd',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({act:act})})
+  .then(function(r){return r.json()}).then(function(j){
+   if(!j||!j.ok){
+    let why=(j&&j.reason)||'';
+    st(why==='idle'?'当前没有传输任务':why==='paused'?'已经暂停了':why==='running'?'已经在进行中':'操作没有生效');
+    return}
+   if(act==='pause'){OP_PAUSED=true;opSyncAct();st('已暂停'+(OP_MV?'移动':'复制'))}
+   else if(act==='resume'){OP_PAUSED=false;opSyncAct();st('已继续'+(OP_MV?'移动':'复制'))}
+  }).catch(function(){});
+}
+function opAskCancel(){
+ if(!opActive())return;
+ if(OP_ARM>Date.now()){OP_ARM=0;opCmd('cancel');return}
+ OP_ARM=Date.now()+4000;opSyncAct();
+ setTimeout(function(){if(OP_ARM&&Date.now()>=OP_ARM){OP_ARM=0;opSyncAct()}},4050);
+}
 function opShow(mv,total){
+ OP_MV=mv;OP_PAUSED=false;OP_ARM=0;
  OE.box.classList.remove('done','err');OE.box.style.display='block';
  OE.t.textContent=(mv?'正在移动':'正在复制')+' 0 / '+total;
  opSetPct(0);
  OE.fn.textContent='';OE.dir.textContent='→ '+(P?'/'+P:'根目录');OE.tm.textContent='';
  OE.size.textContent='';OE.spd.textContent='';
  OP_I=0;OP_TOTAL=total;OP_T0=Date.now();
+ opSyncAct();
+}
+function opUpdate(j){
+ if(!j||j.kind!=='local')return;
+ let mv=(j.op==='move');
+ OP_MV=mv;OP_PAUSED=(j.state==='paused');
+ let bt=Number(j.batch_total||0)||1, bi=Number(j.batch_i||0)||1;
+ if(OP_WATCH||!PASTE_BUSY){OP_TOTAL=bt;OP_I=Math.max(1,Math.min(bi,bt))}
+ let cur=Number(j.pct||0)||0;
+ let y=OP_TOTAL?((((OP_I>0?OP_I-1:0)+cur/100)*100)/OP_TOTAL):0;
+ opSetPct(y);
+ let pre=OP_PAUSED?'已暂停':(mv?'正在移动':'正在复制');
+ OE.t.textContent=pre+' '+Math.max(1,OP_I)+' / '+Math.max(1,OP_TOTAL);
+ OE.fn.textContent=j.name||'';
+ OE.dir.textContent='→ /'+(j.dir||'');
+ let ft=Number(j.files_total||0), fd=Number(j.files_done||0);
+ let s='已处理 '+fmt(j.have||0)+' / '+fmt(j.size||0);
+ if(ft>1)s+=' · 文件 '+Math.min(fd,ft)+' / '+ft;
+ OE.size.textContent=s;
+ if(OP_PAUSED){OE.spd.textContent='已暂停 · 进度保留'}
+ else if(j.speed>512){
+  let sp='约 '+fmt(j.speed)+'/s';
+  if(j.eta!=null){let t=Number(j.eta);
+   sp+=' · 剩余约 '+(t>=60?Math.floor(t/60)+' 分 '+Math.round(t%60)+' 秒':t.toFixed(1)+' 秒')}
+  OE.spd.textContent=sp;
+ }else{
+  let sec=Math.max(0.1,Number(j.elapsed||0)||((Date.now()-OP_T0)/1000));
+  OE.spd.textContent=(j.have>0)?('平均约 '+fmt(j.have/sec)+'/s'):'正在计算速度…';
+ }
+ let el=(OP_WATCH&&j.elapsed!=null)?Number(j.elapsed):((Date.now()-OP_T0)/1000);
+ OE.tm.textContent=el.toFixed(1)+' 秒';
+ opSyncAct();
 }
 function opProgress(mv,i,total,name,t0){
+ OP_MV=mv;OP_PAUSED=false;OP_ARM=0;
  OP_I=i;OP_TOTAL=total;OP_T0=t0;
  OE.t.textContent=(mv?'正在移动 ':'正在复制 ')+i+' / '+total;
- opSetPct(total?i*100/total:0);
+ opSetPct(total?((i-1)*100/total):0);
  OE.fn.textContent=name||'';
  OE.size.textContent='';OE.spd.textContent='';
- OE.tm.textContent=((Date.now()-t0)/1000).toFixed(1)+' 秒';
+ OE.tm.textContent='0.0 秒';
+ opSyncAct();
 }
 function opPoll(){
- if(!OP_TOTAL)return;
+ if(!OP_TOTAL&&!OP_WATCH)return;
  fetch('/api/hud/status',{cache:'no-store'}).then(function(r){return r.json()}).then(function(j){
-  if(!j||!j.ok||j.kind!=='local'||j.state!=='run')return;
-  let cur=(typeof j.pct==='number')?j.pct:0;
-  let y=OP_TOTAL?(((OP_I>0?OP_I-1:0)+cur/100)*100/OP_TOTAL):0;
-  opSetPct(y);
-  if(j.size)OE.size.textContent='已处理 '+fmt(j.have||0)+' / '+fmt(j.size);
-  if(j.speed>512){
-   let sp='约 '+fmt(j.speed)+'/s';
-   if(j.eta!=null){let t=Number(j.eta);
-    sp+=' · 剩余约 '+(t>=60?Math.floor(t/60)+' 分 '+Math.round(t%60)+' 秒':t.toFixed(1)+' 秒')}
-   OE.spd.textContent=sp;
-  }else OE.spd.textContent='正在计算速度…';
-  OE.tm.textContent=((Date.now()-OP_T0)/1000).toFixed(1)+' 秒';
+  if(!j||!j.ok)return;
+  if(j.kind==='local'&&(j.state==='run'||j.state==='paused')){opUpdate(j);return}
+  if(OP_WATCH&&!PASTE_BUSY){
+   let done=j.done&&j.done.kind==='local';
+   if(OP_POLL){clearInterval(OP_POLL);OP_POLL=null}
+   OP_WATCH=false;OP_TOTAL=0;OP_PAUSED=false;OP_ARM=0;
+   if(OE.acts)OE.acts.style.display='none';
+   if(done){
+    OE.box.classList.remove('err');OE.box.classList.add('done');
+    OE.fill.style.transform='scaleX(1)';
+    OE.t.textContent=(OP_MV?'已完成移动 ':'已完成复制 ')+(j.done.name||'');
+    OE.pct.textContent='100%';OE.fn.textContent='';OE.spd.textContent='';
+    OE.size.textContent='';OE.tm.textContent='';
+    setTimeout(function(){OE.box.style.display='none'},2400);
+    setTimeout(function(){navTo(location.href,true)},1200);
+   }else{
+    opCanceled(OP_MV,0,0,null);
+   }
+  }
  }).catch(function(){});
 }
 function opDone(mv,total,bad,t0){
  if(OP_POLL){clearInterval(OP_POLL);OP_POLL=null}
- OP_TOTAL=0;
+ OP_TOTAL=0;OP_WATCH=false;OP_PAUSED=false;OP_ARM=0;
+ if(OE.acts)OE.acts.style.display='none';
  let s=((Date.now()-t0)/1000).toFixed(1)+' 秒';
  if(bad){
   OE.box.classList.add('err');OE.fill.style.transform='scaleX(1)';
@@ -1863,6 +2171,42 @@ function opDone(mv,total,bad,t0){
  }
  OE.tm.textContent=s;OE.size.textContent='';OE.spd.textContent='';
  setTimeout(function(){OE.box.style.display='none'},2600);
+}
+function opCanceled(mv,doneCount,total,arr){
+ PASTE_BUSY=false;OP_WATCH=false;OP_PAUSED=false;OP_ARM=0;
+ if(OP_POLL){clearInterval(OP_POLL);OP_POLL=null}
+ OP_TOTAL=0;
+ if(OE.acts)OE.acts.style.display='none';
+ try{
+  if(CLIP&&arr&&arr.length){
+   let rem=arr.slice(doneCount);
+   if(rem.length){CLIP=Object.assign({},CLIP,{paths:rem,p:rem[0]});clipStore(CLIP)}
+   else{CLIP=null;clipStore(null)}
+   renderPaste();
+  }
+ }catch(e){}
+ OE.box.classList.remove('done');OE.box.classList.add('err');
+ OE.fill.style.transform='scaleX(1)';
+ OE.t.textContent=(mv?'已取消移动':'已取消复制');
+ OE.pct.textContent=(total&&doneCount)?('已完成 '+doneCount+' / '+total):'';
+ OE.fn.textContent='';OE.size.textContent='';OE.spd.textContent='';OE.tm.textContent='';
+ st(mv?'已取消移动，未完成的半成品已清理':'已取消复制，未完成的半成品已清理');
+ setTimeout(function(){OE.box.style.display='none'},2600);
+ setTimeout(function(){try{navTo(location.href,true)}catch(e){}},1300);
+}
+function opAttach(){
+ fetch('/api/hud/status',{cache:'no-store'}).then(function(r){return r.json()}).then(function(j){
+  if(PASTE_BUSY||OP_WATCH)return;
+  if(!j||!j.ok||j.kind!=='local'||(j.state!=='run'&&j.state!=='paused'))return;
+  OP_WATCH=true;OP_PAUSED=(j.state==='paused');
+  OP_TOTAL=Number(j.batch_total||0)||1;
+  OP_I=Math.max(1,Math.min(Number(j.batch_i||0)||1,OP_TOTAL));
+  OP_T0=Date.now()-(Number(j.elapsed||0)*1000);
+  OE.box.classList.remove('done','err');OE.box.style.display='block';
+  opUpdate(j);
+  if(OP_POLL)clearInterval(OP_POLL);
+  OP_POLL=setInterval(opPoll,450);
+ }).catch(function(){});
 }
 let PCFUN=null;
 function askPasteConflict(names){
@@ -1879,10 +2223,10 @@ function pcDo(a){if(PCFUN)PCFUN(a)}
 function pasteClip(){
  let list=clipList();
  if(!list.length||PASTE_BUSY)return;
- let mv=(CLIP.mode==='move'),nm=CLIP.name,root=CLIP.root,to=P;
+ let mv=(CLIP.mode==='move'),nm=CLIP.name,root=CLIP.root,to=P,toRoot=R;
  PASTE_BUSY=true;touchAct();
  let names=list.map(function(p){return decodeURIComponent(p.split('/').pop())});
- fetch('/ls?root='+encodeURIComponent(R)+'&p='+encodeURIComponent(to))
+ fetch('/ls?root='+encodeURIComponent(toRoot)+'&p='+encodeURIComponent(to))
   .then(r=>r.json()).then(function(j){return new Set(j&&j.ok?(j.names||[]):[])})
   .catch(function(){return new Set()})
   .then(function(have){
@@ -1900,10 +2244,11 @@ function pasteClip(){
   });
  function startPaste(mode,arr){
   let total=arr.length,i=0,bad=[],got='',t0=Date.now();
+  OP_MV=mv;OP_ARM=0;OP_PAUSED=false;
   opShow(mv,total);
   if(OP_POLL)clearInterval(OP_POLL);
   OP_POLL=setInterval(opPoll,450);
-  if(total===1)st('正在'+(mv?'移动':'复制')+'：'+nm+' …（大文件夹要等一会儿，先别关页面）');
+  if(total===1)st('正在'+(mv?'移动':'复制')+'：'+nm+' …（可切目录浏览，进度弹窗会保留；刷新后可自动接上）');
   function step(){
    if(i>=total){
     PASTE_BUSY=false;
@@ -1923,13 +2268,13 @@ function pasteClip(){
    opProgress(mv,i,total,cur,t0);
    if(total>1)st('正在'+(mv?'移动':'复制')+'：'+i+' / '+total+' …');
    fetch('/'+(mv?'mv':'cp')+'?root='+encodeURIComponent(root)
-     +'&toRoot='+encodeURIComponent(R)+'&p='+encodeURIComponent(p)
+     +'&toRoot='+encodeURIComponent(toRoot)+'&p='+encodeURIComponent(p)
      +'&to='+encodeURIComponent(to)+'&mode='+encodeURIComponent(mode)
      +'&bi='+i+'&bt='+total)
     .then(r=>r.json()).then(function(j){
-     if(j&&j.ok){if(!j.skipped&&j.name){got=j.name}}
-     else bad.push(decodeURIComponent(p));
-     step()})
+     if(j&&j.ok){if(!j.skipped&&j.name){got=j.name};step();return}
+     if(j&&j.canceled){opCanceled(mv,i-1,total,arr);return}
+     bad.push(decodeURIComponent(p));step()})
     .catch(function(){bad.push(decodeURIComponent(p));step()});
   }
   step()}
@@ -2590,7 +2935,7 @@ function hlName(s,q){
  if(i<0)return esc(s);
  return esc(s.slice(0,i))+'<mark>'+esc(s.slice(i,i+q.length))+'</mark>'+esc(s.slice(i+q.length))}
 function srUrl(p){return '/?root='+encodeURIComponent(R)+'&p='+encodeURIComponent(p)}
-function srGo(url){if(UPLOADING)navTo(url);else location.href=url}
+function srGo(url){if(UPLOADING||opActive())navTo(url);else location.href=url}
 function parentOf(p){let i=p.lastIndexOf('/');return i<0?'':p.slice(0,i)}
 function sresHideList(on){
  let tb=document.querySelector('main>table'),cr=document.querySelector('main .crumb');
@@ -2699,7 +3044,7 @@ function navTo(url,replace){
    window.scrollTo(0,0);
   }).catch(function(){location.href=url});
 }
-function refresh(){if(UPLOADING)navTo(location.href,true);else location.reload()}
+function refresh(){if(UPLOADING||opActive())navTo(location.href,true);else location.reload()}
 /* card switch when the target card lacks the current folder: go to the last folder used on that card */
 document.addEventListener('click',function(e){
  if(e.defaultPrevented||e.button!==0||e.ctrlKey||e.metaKey||e.shiftKey||e.altKey)return;
@@ -2711,8 +3056,8 @@ document.addEventListener('click',function(e){
    +'&miss='+encodeURIComponent(a.getAttribute('data-miss'));
 },true);
 document.addEventListener('click',function(e){
- /* 只有上传过程中才接管：平时点目录还是普通跳转，行为一点没变 */
- if(!UPLOADING||e.defaultPrevented)return;
+ /* 上传或机内复制 / 移动进行中接管目录切换：弹窗与后台任务不中断 */
+ if(!(UPLOADING||opActive())||e.defaultPrevented)return;
  if(e.button!==0||e.ctrlKey||e.metaKey||e.shiftKey||e.altKey)return;
  let a=e.target&&e.target.closest?e.target.closest('a'):null;if(!a)return;
  let h=a.getAttribute('href')||'';
@@ -2720,7 +3065,7 @@ document.addEventListener('click',function(e){
  e.preventDefault();navTo(a.href);
 });
 window.addEventListener('popstate',function(){
- if(UPLOADING)navTo(location.href,true);else location.reload();
+ if(UPLOADING||opActive())navTo(location.href,true);else location.reload();
 });
 function collectDrop(dt){
  let items=dt.items?[...dt.items]:[],entries=[],plain=[];
@@ -2760,6 +3105,7 @@ AW.last=Date.now();
 if(navigator.wakeLock&&localStorage.getItem(AWKEY)==='1'){AW.on=true;awakeHold()}
 renderAwake();
 rsMaybe();
+opAttach();
 </script></body></html>"""
 
 TPL_EN = """<!doctype html><html lang="en"><head><meta charset="utf-8">
@@ -2944,6 +3290,11 @@ small{color:#888}
  font-variant-numeric:tabular-nums}
 #opbox .meta span:first-child{min-width:0;overflow-wrap:anywhere;word-break:break-word}
 #opbox .meta span:last-child{flex:none;white-space:nowrap}
+#opbox .acts{display:none;gap:8px;margin-top:10px}
+#opbox .acts button{flex:1 1 0;padding:7px 8px;font-size:12.5px;border:1px solid #ccd2da;border-radius:8px;background:#f4f7fa;color:#33475b;cursor:pointer;font-family:inherit}
+#opbox .acts button:hover{background:#e9f0f8}
+#opbox .acts button.danger{color:#c0392b;border-color:#e0b4ae}
+#opbox .acts button.danger.arm{background:#c0392b;border-color:#c0392b;color:#fff}
 #opbox.done{border-color:#bfe3c3}#opbox.done .fill{background:#43a047}#opbox.done .pct{color:#2e7d32}
 #opbox.err{border-color:#e6b3ae}#opbox.err .fill{background:#c0392b}#opbox.err .pct{color:#c0392b}
 @media (max-width:760px){#opbox{left:8px;right:8px;bottom:calc(76px + env(safe-area-inset-bottom));width:auto;max-width:none}}
@@ -3032,6 +3383,10 @@ html.dark #opbox .hd{color:#dfe6ee}
 html.dark #opbox .track{background:#232c37}
 html.dark #opbox .fn{color:#c7d3df}
 html.dark #opbox .meta{color:#8b9aab}
+html.dark #opbox .acts button{background:#232c37;border-color:#33404e;color:#cfe0f2}
+html.dark #opbox .acts button:hover{background:#2b3746}
+html.dark #opbox .acts button.danger{color:#ef8a80;border-color:#5a3a3a}
+html.dark #opbox .acts button.danger.arm{background:#a93226;border-color:#a93226;color:#fff}
 html.dark #rsbox,html.dark #cfbox{background:rgba(4,7,10,.62)}
 html.dark #rsbox .rs,html.dark #cfbox .cf{background:#1a212a;box-shadow:0 18px 50px #0009}
 html.dark #rsbox .rsh,html.dark #cfbox .cfh{color:#eaf0f6}
@@ -3164,6 +3519,7 @@ html.dark .bar select{background:#232c37;border-color:#33404e;color:#cfe0f2}
   <div class="fn" id="opfn"></div>
   <div class="meta"><span id="opdir"></span><span id="optm"></span></div>
   <div class="meta"><span id="opsize"></span><span id="opspd"></span></div>
+  <div class="acts" id="opacts"><button id="oppause" type="button" onclick="opCmd(OP_PAUSED?'resume':'pause')">⏸ Pause</button><button id="opcancel" type="button" class="danger" onclick="opAskCancel()">✕ Cancel copy</button></div>
 </div>
 <div id="pcbox"><div class="cf">
   <div class="cfh" id="pctitle">⚠️ The target folder already has items with these names</div>
@@ -3303,54 +3659,127 @@ function renderPaste(){
    m.textContent=(CLIP.mode==='move')?'📋 Paste (move)':'📋 Paste'}
   else{m.disabled=true;m.classList.add('off');m.textContent='📋 Paste'}}
 }
-/* internal copy / move: bottom-right progress popup + overwrite prompt */
+/* internal copy / move: bottom-right progress popup + overwrite prompt (keeps running while browsing; re-attaches after reload) */
 const OE={box:document.getElementById('opbox'),t:document.getElementById('opt'),
  pct:document.getElementById('oppct'),fill:document.getElementById('opfill'),
  fn:document.getElementById('opfn'),dir:document.getElementById('opdir'),
  tm:document.getElementById('optm'),size:document.getElementById('opsize'),
- spd:document.getElementById('opspd')};
-let OP_POLL=null,OP_I=0,OP_TOTAL=0,OP_T0=0;
+ spd:document.getElementById('opspd'),acts:document.getElementById('opacts'),
+ pause:document.getElementById('oppause'),cancel:document.getElementById('opcancel')};
+let OP_POLL=null,OP_I=0,OP_TOTAL=0,OP_T0=0,OP_WATCH=false,OP_MV=false,OP_PAUSED=false,OP_ARM=0;
+function opActive(){return PASTE_BUSY||OP_WATCH}
 function opSetPct(x){
  x=Math.max(0,Math.min(100,x));
  OE.pct.textContent=Math.floor(x)+'%';
  OE.fill.style.transform='scaleX('+(x/100).toFixed(3)+')';
 }
+function opSyncAct(){
+ let active=opActive();
+ if(!OE.acts)return;
+ OE.acts.style.display=active?'flex':'none';
+ if(!active)return;
+ let arm=OP_ARM>Date.now();
+ if(OE.pause)OE.pause.textContent=OP_PAUSED?'▶ Resume':'⏸ Pause';
+ if(OE.cancel){OE.cancel.textContent=arm?'Confirm cancel?':(OP_MV?'✕ Cancel move':'✕ Cancel copy');
+  OE.cancel.classList.toggle('arm',arm)}
+}
+function opCmd(act){
+ if(act==='cancel'){OP_ARM=0;opSyncAct()}
+ fetch('/api/hud/cmd',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({act:act})})
+  .then(function(r){return r.json()}).then(function(j){
+   if(!j||!j.ok){
+    let why=(j&&j.reason)||'';
+    st(why==='idle'?'No transfer is active right now':why==='paused'?'Already paused':why==='running'?'Already running':'That did not take effect');
+    return}
+   if(act==='pause'){OP_PAUSED=true;opSyncAct();st('Paused the '+(OP_MV?'move':'copy'))}
+   else if(act==='resume'){OP_PAUSED=false;opSyncAct();st('Resumed the '+(OP_MV?'move':'copy'))}
+  }).catch(function(){});
+}
+function opAskCancel(){
+ if(!opActive())return;
+ if(OP_ARM>Date.now()){OP_ARM=0;opCmd('cancel');return}
+ OP_ARM=Date.now()+4000;opSyncAct();
+ setTimeout(function(){if(OP_ARM&&Date.now()>=OP_ARM){OP_ARM=0;opSyncAct()}},4050);
+}
 function opShow(mv,total){
+ OP_MV=mv;OP_PAUSED=false;OP_ARM=0;
  OE.box.classList.remove('done','err');OE.box.style.display='block';
  OE.t.textContent=(mv?'Moving ':'Copying ')+'0 / '+total;
  opSetPct(0);
  OE.fn.textContent='';OE.dir.textContent='→ '+(P?'/'+P:'Root');OE.tm.textContent='';
  OE.size.textContent='';OE.spd.textContent='';
  OP_I=0;OP_TOTAL=total;OP_T0=Date.now();
+ opSyncAct();
+}
+function opUpdate(j){
+ if(!j||j.kind!=='local')return;
+ let mv=(j.op==='move');
+ OP_MV=mv;OP_PAUSED=(j.state==='paused');
+ let bt=Number(j.batch_total||0)||1, bi=Number(j.batch_i||0)||1;
+ if(OP_WATCH||!PASTE_BUSY){OP_TOTAL=bt;OP_I=Math.max(1,Math.min(bi,bt))}
+ let cur=Number(j.pct||0)||0;
+ let y=OP_TOTAL?((((OP_I>0?OP_I-1:0)+cur/100)*100)/OP_TOTAL):0;
+ opSetPct(y);
+ let pre=OP_PAUSED?'Paused':(mv?'Moving':'Copying');
+ OE.t.textContent=pre+' '+Math.max(1,OP_I)+' / '+Math.max(1,OP_TOTAL);
+ OE.fn.textContent=j.name||'';
+ OE.dir.textContent='→ /'+(j.dir||'');
+ let ft=Number(j.files_total||0), fd=Number(j.files_done||0);
+ let s='Processed '+fmt(j.have||0)+' / '+fmt(j.size||0);
+ if(ft>1)s+=' · files '+Math.min(fd,ft)+' / '+ft;
+ OE.size.textContent=s;
+ if(OP_PAUSED){OE.spd.textContent='Paused · progress kept'}
+ else if(j.speed>512){
+  let sp='~ '+fmt(j.speed)+'/s';
+  if(j.eta!=null){let t=Number(j.eta);
+   sp+=' · ETA '+(t>=60?Math.floor(t/60)+'m '+Math.round(t%60)+'s':t.toFixed(1)+'s')}
+  OE.spd.textContent=sp;
+ }else{
+  let sec=Math.max(0.1,Number(j.elapsed||0)||((Date.now()-OP_T0)/1000));
+  OE.spd.textContent=(j.have>0)?('avg ~ '+fmt(j.have/sec)+'/s'):'Measuring speed…';
+ }
+ let el=(OP_WATCH&&j.elapsed!=null)?Number(j.elapsed):((Date.now()-OP_T0)/1000);
+ OE.tm.textContent=el.toFixed(1)+' s';
+ opSyncAct();
 }
 function opProgress(mv,i,total,name,t0){
+ OP_MV=mv;OP_PAUSED=false;OP_ARM=0;
  OP_I=i;OP_TOTAL=total;OP_T0=t0;
  OE.t.textContent=(mv?'Moving ':'Copying ')+i+' / '+total;
- opSetPct(total?i*100/total:0);
+ opSetPct(total?((i-1)*100/total):0);
  OE.fn.textContent=name||'';
  OE.size.textContent='';OE.spd.textContent='';
- OE.tm.textContent=((Date.now()-t0)/1000).toFixed(1)+' s';
+ OE.tm.textContent='0.0 s';
+ opSyncAct();
 }
 function opPoll(){
- if(!OP_TOTAL)return;
+ if(!OP_TOTAL&&!OP_WATCH)return;
  fetch('/api/hud/status',{cache:'no-store'}).then(function(r){return r.json()}).then(function(j){
-  if(!j||!j.ok||j.kind!=='local'||j.state!=='run')return;
-  let cur=(typeof j.pct==='number')?j.pct:0;
-  let y=OP_TOTAL?(((OP_I>0?OP_I-1:0)+cur/100)*100/OP_TOTAL):0;
-  opSetPct(y);
-  if(j.size)OE.size.textContent='Processed '+fmt(j.have||0)+' / '+fmt(j.size);
-  if(j.speed>512){
-   let sp='~ '+fmt(j.speed)+'/s';
-   if(j.eta!=null){let t=Number(j.eta);
-    sp+=' · ETA '+(t>=60?Math.floor(t/60)+'m '+Math.round(t%60)+'s':t.toFixed(1)+'s')}
-   OE.spd.textContent=sp;
-  }else OE.spd.textContent='Measuring speed…';
-  OE.tm.textContent=((Date.now()-OP_T0)/1000).toFixed(1)+' s';
+  if(!j||!j.ok)return;
+  if(j.kind==='local'&&(j.state==='run'||j.state==='paused')){opUpdate(j);return}
+  if(OP_WATCH&&!PASTE_BUSY){
+   let done=j.done&&j.done.kind==='local';
+   if(OP_POLL){clearInterval(OP_POLL);OP_POLL=null}
+   OP_WATCH=false;OP_TOTAL=0;OP_PAUSED=false;OP_ARM=0;
+   if(OE.acts)OE.acts.style.display='none';
+   if(done){
+    OE.box.classList.remove('err');OE.box.classList.add('done');
+    OE.fill.style.transform='scaleX(1)';
+    OE.t.textContent=(OP_MV?'Finished moving ':'Finished copying ')+(j.done.name||'');
+    OE.pct.textContent='100%';OE.fn.textContent='';OE.spd.textContent='';
+    OE.size.textContent='';OE.tm.textContent='';
+    setTimeout(function(){OE.box.style.display='none'},2400);
+    setTimeout(function(){navTo(location.href,true)},1200);
+   }else{
+    opCanceled(OP_MV,0,0,null);
+   }
+  }
  }).catch(function(){});
 }
 function opDone(mv,total,bad,t0){
  if(OP_POLL){clearInterval(OP_POLL);OP_POLL=null}
- OP_TOTAL=0;
+ OP_TOTAL=0;OP_WATCH=false;OP_PAUSED=false;OP_ARM=0;
+ if(OE.acts)OE.acts.style.display='none';
  let s=((Date.now()-t0)/1000).toFixed(1)+' s';
  if(bad){
   OE.box.classList.add('err');OE.fill.style.transform='scaleX(1)';
@@ -3363,6 +3792,42 @@ function opDone(mv,total,bad,t0){
  }
  OE.tm.textContent=s;OE.size.textContent='';OE.spd.textContent='';
  setTimeout(function(){OE.box.style.display='none'},2600);
+}
+function opCanceled(mv,doneCount,total,arr){
+ PASTE_BUSY=false;OP_WATCH=false;OP_PAUSED=false;OP_ARM=0;
+ if(OP_POLL){clearInterval(OP_POLL);OP_POLL=null}
+ OP_TOTAL=0;
+ if(OE.acts)OE.acts.style.display='none';
+ try{
+  if(CLIP&&arr&&arr.length){
+   let rem=arr.slice(doneCount);
+   if(rem.length){CLIP=Object.assign({},CLIP,{paths:rem,p:rem[0]});clipStore(CLIP)}
+   else{CLIP=null;clipStore(null)}
+   renderPaste();
+  }
+ }catch(e){}
+ OE.box.classList.remove('done');OE.box.classList.add('err');
+ OE.fill.style.transform='scaleX(1)';
+ OE.t.textContent=(mv?'Move canceled':'Copy canceled');
+ OE.pct.textContent=(total&&doneCount)?('Done '+doneCount+' / '+total):'';
+ OE.fn.textContent='';OE.size.textContent='';OE.spd.textContent='';OE.tm.textContent='';
+ st(mv?'Move canceled; the partial copy was removed':'Copy canceled; the partial copy was removed');
+ setTimeout(function(){OE.box.style.display='none'},2600);
+ setTimeout(function(){try{navTo(location.href,true)}catch(e){}},1300);
+}
+function opAttach(){
+ fetch('/api/hud/status',{cache:'no-store'}).then(function(r){return r.json()}).then(function(j){
+  if(PASTE_BUSY||OP_WATCH)return;
+  if(!j||!j.ok||j.kind!=='local'||(j.state!=='run'&&j.state!=='paused'))return;
+  OP_WATCH=true;OP_PAUSED=(j.state==='paused');
+  OP_TOTAL=Number(j.batch_total||0)||1;
+  OP_I=Math.max(1,Math.min(Number(j.batch_i||0)||1,OP_TOTAL));
+  OP_T0=Date.now()-(Number(j.elapsed||0)*1000);
+  OE.box.classList.remove('done','err');OE.box.style.display='block';
+  opUpdate(j);
+  if(OP_POLL)clearInterval(OP_POLL);
+  OP_POLL=setInterval(opPoll,450);
+ }).catch(function(){});
 }
 let PCFUN=null;
 function askPasteConflict(names){
@@ -3379,10 +3844,10 @@ function pcDo(a){if(PCFUN)PCFUN(a)}
 function pasteClip(){
  let list=clipList();
  if(!list.length||PASTE_BUSY)return;
- let mv=(CLIP.mode==='move'),nm=CLIP.name,root=CLIP.root,to=P;
+ let mv=(CLIP.mode==='move'),nm=CLIP.name,root=CLIP.root,to=P,toRoot=R;
  PASTE_BUSY=true;touchAct();
  let names=list.map(function(p){return decodeURIComponent(p.split('/').pop())});
- fetch('/ls?root='+encodeURIComponent(R)+'&p='+encodeURIComponent(to))
+ fetch('/ls?root='+encodeURIComponent(toRoot)+'&p='+encodeURIComponent(to))
   .then(r=>r.json()).then(function(j){return new Set(j&&j.ok?(j.names||[]):[])})
   .catch(function(){return new Set()})
   .then(function(have){
@@ -3400,10 +3865,11 @@ function pasteClip(){
   });
  function startPaste(mode,arr){
   let total=arr.length,i=0,bad=[],got='',t0=Date.now();
+  OP_MV=mv;OP_ARM=0;OP_PAUSED=false;
   opShow(mv,total);
   if(OP_POLL)clearInterval(OP_POLL);
   OP_POLL=setInterval(opPoll,450);
-  if(total===1)st('Working: '+(mv?'move':'copy')+': '+nm+' … (a big folder takes a moment, do not close the page)');
+  if(total===1)st('Working: '+(mv?'move':'copy')+': '+nm+' … (you can browse other folders; the popup stays and re-attaches after reload)');
   function step(){
    if(i>=total){
     PASTE_BUSY=false;
@@ -3423,13 +3889,13 @@ function pasteClip(){
    opProgress(mv,i,total,cur,t0);
    if(total>1)st((mv?'Moving ':'Copying ')+i+' / '+total+' …');
    fetch('/'+(mv?'mv':'cp')+'?root='+encodeURIComponent(root)
-     +'&toRoot='+encodeURIComponent(R)+'&p='+encodeURIComponent(p)
+     +'&toRoot='+encodeURIComponent(toRoot)+'&p='+encodeURIComponent(p)
      +'&to='+encodeURIComponent(to)+'&mode='+encodeURIComponent(mode)
      +'&bi='+i+'&bt='+total)
     .then(r=>r.json()).then(function(j){
-     if(j&&j.ok){if(!j.skipped&&j.name){got=j.name}}
-     else bad.push(decodeURIComponent(p));
-     step()})
+     if(j&&j.ok){if(!j.skipped&&j.name){got=j.name};step();return}
+     if(j&&j.canceled){opCanceled(mv,i-1,total,arr);return}
+     bad.push(decodeURIComponent(p));step()})
     .catch(function(){bad.push(decodeURIComponent(p));step()});
   }
   step()}
@@ -4090,7 +4556,7 @@ function hlName(s,q){
  if(i<0)return esc(s);
  return esc(s.slice(0,i))+'<mark>'+esc(s.slice(i,i+q.length))+'</mark>'+esc(s.slice(i+q.length))}
 function srUrl(p){return '/?root='+encodeURIComponent(R)+'&p='+encodeURIComponent(p)}
-function srGo(url){if(UPLOADING)navTo(url);else location.href=url}
+function srGo(url){if(UPLOADING||opActive())navTo(url);else location.href=url}
 function parentOf(p){let i=p.lastIndexOf('/');return i<0?'':p.slice(0,i)}
 function sresHideList(on){
  let tb=document.querySelector('main>table'),cr=document.querySelector('main .crumb');
@@ -4199,7 +4665,7 @@ function navTo(url,replace){
    window.scrollTo(0,0);
   }).catch(function(){location.href=url});
 }
-function refresh(){if(UPLOADING)navTo(location.href,true);else location.reload()}
+function refresh(){if(UPLOADING||opActive())navTo(location.href,true);else location.reload()}
 /* card switch when the target card lacks the current folder: go to the last folder used on that card */
 document.addEventListener('click',function(e){
  if(e.defaultPrevented||e.button!==0||e.ctrlKey||e.metaKey||e.shiftKey||e.altKey)return;
@@ -4211,8 +4677,8 @@ document.addEventListener('click',function(e){
    +'&miss='+encodeURIComponent(a.getAttribute('data-miss'));
 },true);
 document.addEventListener('click',function(e){
- /* only take over during uploads; plain clicks still navigate exactly as before */
- if(!UPLOADING||e.defaultPrevented)return;
+ /* take over during uploads or local copy / move: the popup and job must survive */
+ if(!(UPLOADING||opActive())||e.defaultPrevented)return;
  if(e.button!==0||e.ctrlKey||e.metaKey||e.shiftKey||e.altKey)return;
  let a=e.target&&e.target.closest?e.target.closest('a'):null;if(!a)return;
  let h=a.getAttribute('href')||'';
@@ -4220,7 +4686,7 @@ document.addEventListener('click',function(e){
  e.preventDefault();navTo(a.href);
 });
 window.addEventListener('popstate',function(){
- if(UPLOADING)navTo(location.href,true);else location.reload();
+ if(UPLOADING||opActive())navTo(location.href,true);else location.reload();
 });
 function collectDrop(dt){
  let items=dt.items?[...dt.items]:[],entries=[],plain=[];
@@ -4260,6 +4726,7 @@ AW.last=Date.now();
 if(navigator.wakeLock&&localStorage.getItem(AWKEY)==='1'){AW.on=true;awakeHold()}
 renderAwake();
 rsMaybe();
+opAttach();
 </script></body></html>"""
 
 
@@ -4277,8 +4744,12 @@ def backup_ui_html():
         "err": T("操作失败", "Something went wrong"),
         "net": T("网络错误或连接中断", "Network error or connection lost"),
         "noFile": T("请先选择备份 zip 文件", "Choose a backup zip file first"),
+        "reading": T("正在读取备份内容…", "Reading the backup contents…"),
+        "pickSome": T("请至少勾选一项要导入的内容", "Tick at least one item to restore"),
         "confirm": T("将把备份写入 %s 的根目录，同名文件会被覆盖，继续吗？",
                      "Restore this backup onto %s? Files with the same name will be overwritten. Continue?"),
+        "confirm2": T("将把选中的 %d 项导入到 %s 的根目录，同名文件会被覆盖，继续吗？",
+                      "Restore the %d selected item(s) onto %s? Files with the same name will be overwritten. Continue?"),
         "uploading": T("上传中…", "Uploading…"),
         "extracting": T("上传完成，正在解压导入…", "Uploaded; extracting…"),
         "done": T("导入完成：%d 个文件（%s）", "Restore complete: %d files (%s)"),
@@ -4316,6 +4787,7 @@ def backup_ui_html():
 #bkbox .bkrow select{padding:6px 8px;border:1px solid #ccd2da;border-radius:6px;background:#fff;color:#1a2b3c;font-size:13px}
 #bkbox .bksum{margin-left:auto;font-size:12px;color:#5a6a7a;font-variant-numeric:tabular-nums}
 #bkbox .bklist{border:1px solid #e2e8ef;border-radius:8px;padding:2px 8px 6px;max-height:46vh;overflow:auto;background:#fbfcfe}
+#bkbox #imList{max-height:34vh;margin-top:8px}
 #bkbox .bkg{padding:6px 0;border-bottom:1px solid #eef2f6}
 #bkbox .bkg:last-child{border-bottom:none}
 #bkbox .bkgh{display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:13px;cursor:pointer}
@@ -4354,6 +4826,7 @@ html.dark #bkbox .bkres.err{color:#ef8a80}
  #bkbox{padding:6px}
  #bkbox .bkw{max-height:96vh}
  #bkbox .bklist{max-height:40vh}
+ #bkbox #imList{max-height:30vh}
  #bkbox .bkiw{padding-left:6px;gap:5px 6px}
  #bkbox .bki{font-size:12px;padding:5px 7px}
 }
@@ -4375,11 +4848,13 @@ html.dark #bkbox .bkres.err{color:#ef8a80}
   </div>
   <div id="bkImp" class="bkp" style="display:none">
     <div class="bkrow"><label for="imRoot">__DST__</label>
-      <select id="imRoot"><option value="card1">__CARD1__</option><option value="card2">__CARD2__</option></select></div>
+      <select id="imRoot"><option value="card1">__CARD1__</option><option value="card2">__CARD2__</option></select>
+      <span id="imSum" class="bksum">__NONE__</span></div>
     <div class="bkhint bkh2">__IMPHINT__</div>
     <input type="file" id="imFile" accept=".zip,application/zip,application/x-zip-compressed" onchange="imPick()">
     <div id="imInfo" class="bkinfo"></div>
     <div id="imBarWrap" class="bkprog"><div id="imBar"></div></div>
+    <div id="imList" class="bklist" style="display:none"></div>
     <div id="imRes" class="bkres"></div>
     <div class="bkacts"><span id="imMsg" class="bkhint"></span><button class="pri" id="imGo" onclick="imStart()">__IMGO__</button></div>
   </div>
@@ -4395,7 +4870,7 @@ html.dark #bkbox .bkres.err{color:#ef8a80}
     js = r"""<script>
 (function(){
 const BKT=__BKT__;
-let IMBUSY=false, IMPFILE=null;
+let IMBUSY=false, IMPFILE=null, IMPREQ=0, IMSTATE=null;
 const BKC={};
 function $(id){return document.getElementById(id)}
 function bkEsc(s){return String(s).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]})}
@@ -4493,60 +4968,142 @@ window.bkDownload=function(){
  try{if(typeof st==='function')st(BKT.starting)}catch(e){}
  try{document.getElementById('zipframe').src=u}catch(e){}
 };
-window.imPick=function(){
- const f=$('imFile').files&&$('imFile').files[0];
- IMPFILE=f||null;
- $('imRes').textContent=''; $('imRes').className='bkres';
- if(f){$('imInfo').textContent=f.name+' · '+bkFmt(f.size); $('imMsg').textContent='';}
- else{$('imInfo').textContent='';}
-};
 function imMsg(t){$('imMsg').textContent=t||''}
 function imRes(t,err){const e=$('imRes'); e.textContent=t||''; e.className='bkres'+(err?' err':'')}
-window.imStart=function(){
- if(IMBUSY)return;
- if(!IMPFILE){imMsg(BKT.noFile);return}
- const root=$('imRoot').value;
- const label=(root==='card2'?BKT.card2:BKT.card1);
- if(!window.confirm(BKT.confirm.replace('%s',label)))return;
- IMBUSY=true; $('imGo').disabled=true; $('imRes').textContent='';
- $('imBarWrap').classList.add('on'); $('imBar').style.width='0%';
- imMsg(BKT.uploading+' 0%');
+function imSumSync(){
+ if(!IMSTATE){$('imSum').textContent=BKT.none;return 0}
+ let n=0,total=0;
+ IMSTATE.groups.forEach(function(g){g.items.forEach(function(i){if(IMSTATE.sel.has(i.path)){n++;total+=Number(i.size||0)}})});
+ $('imSum').textContent=n?BKT.selInfo.replace('%d',n).replace('%s',bkFmt(total)):BKT.none;
+ document.querySelectorAll('#imList .imgck').forEach(function(c){
+  const g=IMSTATE.groups.find(function(x){return x.id===c.dataset.g}); if(!g)return;
+  const on=g.items.filter(function(i){return IMSTATE.sel.has(i.path)}).length;
+  c.checked=on>0&&on===g.items.length; c.indeterminate=on>0&&on<g.items.length;
+ });
+ return n;
+}
+function imRender(j,f){
+ const sel=new Set();
+ (j.groups||[]).forEach(function(g){g.items.forEach(function(i){sel.add(i.path)})});
+ IMSTATE={id:j.id,groups:j.groups||[],sel:sel,manifest:j.manifest||null};
+ $('imInfo').textContent=f.name+' \u00b7 '+bkFmt(f.size)
+  +((j.manifest&&j.manifest.created)?(' \u00b7 '+BKT.from.replace('%s',j.manifest.created)):'');
+ if(!IMSTATE.groups.length){
+  $('imList').style.display='none'; $('imList').innerHTML='';
+  imMsg(''); imRes(BKT.empty,true); $('imGo').disabled=true; return;
+ }
+ let h='';
+ IMSTATE.groups.forEach(function(g){
+  const all=g.items.length>0&&g.items.every(function(i){return sel.has(i.path)});
+  h+='<div class="bkg"><label class="bkgh"><input type="checkbox" class="imgck" data-g="'+bkEsc(g.id)+'"'+(all?' checked':'')+' onchange="imGroup(this)"><b>'+bkEsc(g.label)+'</b>'+(g.desc?'<span class="bkhint">'+bkEsc(g.desc)+'</span>':'')+'</label>';
+  h+='<div class="bkiw'+(g.items.length>10?' bkmany':'')+'">';
+  g.items.forEach(function(i){
+   h+='<label class="bki"><input type="checkbox" class="imck" data-p="'+bkEsc(i.path)+'"'+(sel.has(i.path)?' checked':'')+' onchange="imPickItem(this)"><span class="bkn">'+bkEsc(i.name)+'</span><span class="bks">'+bkFmt(i.size)+(i.files?' \u00b7 '+i.files:'')+'</span></label>';
+  });
+  h+='</div></div>';
+ });
+ $('imList').innerHTML=h; $('imList').style.display='';
+ $('imGo').disabled=false; imMsg(''); imSumSync();
+}
+window.imGroup=function(el){
+ if(!IMSTATE)return;
+ const g=IMSTATE.groups.find(function(x){return x.id===el.dataset.g}); if(!g)return;
+ g.items.forEach(function(i){if(el.checked)IMSTATE.sel.add(i.path);else IMSTATE.sel.delete(i.path)});
+ document.querySelectorAll('#imList .imck').forEach(function(c){c.checked=IMSTATE.sel.has(c.dataset.p)});
+ imSumSync();
+};
+window.imPickItem=function(el){
+ if(!IMSTATE)return;
+ if(el.checked)IMSTATE.sel.add(el.dataset.p); else IMSTATE.sel.delete(el.dataset.p);
+ imSumSync();
+};
+window.imPick=function(){
+ const f=$('imFile').files&&$('imFile').files[0];
+ const my=++IMPREQ;
+ IMPFILE=f||null; IMSTATE=null; IMBUSY=false;
+ $('imRes').textContent=''; $('imRes').className='bkres';
+ $('imList').style.display='none'; $('imList').innerHTML='';
+ $('imSum').textContent=BKT.none;
+ $('imBarWrap').classList.remove('on'); $('imBar').style.width='0%';
+ if(!f){$('imInfo').textContent=''; imMsg(''); $('imGo').disabled=false; return}
+ $('imInfo').textContent=f.name+' \u00b7 '+bkFmt(f.size);
+ $('imGo').disabled=true;
+ imMsg(BKT.reading);
  const xhr=new XMLHttpRequest();
- xhr.open('POST','/api/restore?root='+encodeURIComponent(root));
+ xhr.open('POST','/api/restore/inspect');
  xhr.setRequestHeader('Content-Type','application/zip');
+ $('imBarWrap').classList.add('on');
  xhr.upload.onprogress=function(e){
   if(e.lengthComputable&&e.total>0){
    const p=Math.min(100,Math.floor(e.loaded*100/e.total));
    $('imBar').style.width=p+'%';
-   imMsg(p>=100?BKT.extracting:(BKT.uploading+' '+p+'%'));
+   imMsg(BKT.reading+' '+p+'%');
   }
  };
- xhr.upload.onload=function(){$('imBar').style.width='100%'; imMsg(BKT.extracting)};
+ xhr.upload.onload=function(){$('imBar').style.width='100%'; imMsg(BKT.reading)};
  xhr.onload=function(){
-  IMBUSY=false; $('imGo').disabled=false;
+  if(my!==IMPREQ)return;
+  $('imBarWrap').classList.remove('on');
   let j=null; try{j=JSON.parse(xhr.responseText)}catch(e){}
   if(!j||!j.ok){
-   $('imBarWrap').classList.remove('on');
    const m=(j&&j.error)||(BKT.err+' HTTP '+xhr.status);
-   imMsg(''); imRes(m,true);
+   IMPFILE=null; imMsg(''); imRes(m,true); $('imGo').disabled=true;
    try{if(typeof st==='function')st(m)}catch(e){}
    return;
   }
-  delete BKC[root];
-  $('imBarWrap').classList.remove('on');
-  let t=BKT.done.replace('%d',j.files).replace('%s',bkFmt(j.bytes||0));
-  if(j.skipped)t+=BKT.skipped.replace('%d',j.skipped);
-  if(j.manifest&&j.manifest.created)t+=' · '+BKT.from.replace('%s',j.manifest.created);
-  imMsg(''); imRes(t,false);
-  try{if(typeof st==='function')st(t)}catch(e){}
-  try{if(typeof navTo==='function')navTo(location.href,true)}catch(e){}
+  imRender(j,f);
  };
  xhr.onerror=function(){
-  IMBUSY=false; $('imGo').disabled=false; $('imBarWrap').classList.remove('on');
-  imMsg(''); imRes(BKT.net,true);
+  if(my!==IMPREQ)return;
+  $('imBarWrap').classList.remove('on');
+  IMPFILE=null; imMsg(''); imRes(BKT.net,true); $('imGo').disabled=true;
   try{if(typeof st==='function')st(BKT.net)}catch(e){}
  };
- xhr.send(IMPFILE);
+ xhr.send(f);
+};
+window.imStart=function(){
+ if(IMBUSY)return;
+ if(!IMPFILE||!IMSTATE){imMsg(BKT.noFile);return}
+ const paths=Array.from(IMSTATE.sel);
+ if(!paths.length){imMsg(BKT.pickSome);return}
+ const root=$('imRoot').value;
+ const label=(root==='card2'?BKT.card2:BKT.card1);
+ if(!window.confirm(BKT.confirm2.replace('%d',paths.length).replace('%s',label)))return;
+ IMBUSY=true; $('imGo').disabled=true; $('imRes').textContent=''; $('imRes').className='bkres';
+ $('imBarWrap').classList.add('on'); $('imBar').style.width='100%';
+ imMsg(BKT.extracting);
+ let u='/api/restore?root='+encodeURIComponent(root)+'&id='+encodeURIComponent(IMSTATE.id);
+ paths.forEach(function(p){u+='&p='+encodeURIComponent(p)});
+ fetch(u,{method:'POST'})
+  .then(function(r){return r.json()})
+  .then(function(j){
+   IMBUSY=false;
+   if(!j||!j.ok){
+    $('imBarWrap').classList.remove('on');
+    const m=(j&&j.error)||BKT.err;
+    imMsg(''); imRes(m,true);
+    if(j&&j.expired){IMSTATE=null;IMPFILE=null;$('imList').style.display='none';$('imList').innerHTML='';$('imSum').textContent=BKT.none;$('imFile').value='';$('imGo').disabled=true;}
+    else $('imGo').disabled=false;
+    try{if(typeof st==='function')st(m)}catch(e){}
+    return;
+   }
+   delete BKC[root];
+   $('imBarWrap').classList.remove('on');
+   let msg=BKT.done.replace('%d',j.files).replace('%s',bkFmt(j.bytes||0));
+   if(j.skipped)msg+=BKT.skipped.replace('%d',j.skipped);
+   if(j.manifest&&j.manifest.created)msg+=' \u00b7 '+BKT.from.replace('%s',j.manifest.created);
+   IMSTATE=null; IMPFILE=null; ++IMPREQ;
+   $('imFile').value=''; $('imList').style.display='none'; $('imList').innerHTML='';
+   $('imSum').textContent=BKT.none; $('imGo').disabled=true;
+   imMsg(''); imRes(msg,false);
+   try{if(typeof st==='function')st(msg)}catch(e){}
+   try{if(typeof navTo==='function')navTo(location.href,true)}catch(e){}
+  })
+  .catch(function(){
+   IMBUSY=false; $('imGo').disabled=false; $('imBarWrap').classList.remove('on');
+   imMsg(''); imRes(BKT.net,true);
+   try{if(typeof st==='function')st(BKT.net)}catch(e){}
+  });
 };
 })();
 </script>"""
@@ -4798,11 +5355,110 @@ class Handler(http.server.BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError, OSError):
             pass
 
+    def _api_restore_inspect(self):
+        """接收备份 zip 并解析出可勾选的分组，临时文件留在 STATE_DIR 等 /api/restore 用它。"""
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = 0
+        if length <= 0:
+            return self._json({"ok": False, "error": T("没有收到备份文件",
+                                                      "no backup file received")}, 400)
+        if length > MAX_UPLOAD:
+            return self._json({"ok": False, "error": T(
+                "备份文件过大（上限 %s）", "backup file too large (limit %s)") % human_size(MAX_UPLOAD)}, 413)
+        try:
+            sv = os.statvfs(STATE_DIR)
+            free = sv.f_bavail * sv.f_frsize
+        except (AttributeError, OSError):
+            free = 0
+        if free and length + (64 << 20) > free:
+            return self._json({"ok": False, "error": T(
+                "掌机临时空间不足，无法接收这个备份",
+                "not enough free space on the handheld to receive this backup")}, 507)
+        _restore_prune()
+        tmp = None
+        try:
+            with tempfile.NamedTemporaryFile(dir=STATE_DIR, prefix="restore-", suffix=".zip",
+                                             delete=False) as tf:
+                tmp = tf.name
+                got = 0
+                while got < length:
+                    b = self.rfile.read(min(256 * 1024, length - got))
+                    if not b:
+                        break
+                    tf.write(b)
+                    got += len(b)
+            if got < length:
+                try:
+                    os.remove(tmp)
+                except OSError:
+                    pass
+                return self._json({"ok": False, "error": T("上传中断，请重试",
+                                                          "upload interrupted, please retry")}, 400)
+            try:
+                prev = bk_zip_preview(tmp)
+            except zipfile.BadZipFile:
+                try:
+                    os.remove(tmp)
+                except OSError:
+                    pass
+                return self._json({"ok": False, "error": T("不是有效的 zip 备份文件",
+                                                          "not a valid zip backup file")}, 400)
+            tok = os.urandom(8).hex()
+            with RESTORE_LOCK:
+                RESTORE_TMP[tok] = {"path": tmp, "ts": time.time(), "size": length}
+            tmp = None
+            return self._json({"ok": True, "id": tok, "size": length,
+                               "groups": prev["groups"], "manifest": prev["manifest"],
+                               "files": prev["files"], "bytes": prev["bytes"]})
+        except Exception as e:
+            return self._json({"ok": False, "error": T("读取备份失败：%s", "could not read the backup: %s") % e}, 500)
+        finally:
+            if tmp:
+                try:
+                    os.remove(tmp)
+                except OSError:
+                    pass
+
     def _api_restore(self, root_key):
         base = root_path(root_key)
         if base is None or not os.path.isdir(base):
             return self._json({"ok": False, "error": T("这张卡没有插入或目录不存在",
                                                       "that card is not inserted or its folder is missing")}, 404)
+        rq = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query, keep_blank_values=True)
+        tok = (rq.get("id") or [""])[0].strip()
+        if tok:
+            _restore_prune()
+            with RESTORE_LOCK:
+                ent = RESTORE_TMP.get(tok)
+            if not ent or not os.path.exists(ent.get("path", "")):
+                return self._json({"ok": False, "expired": True, "error": T(
+                    "备份文件已过期，请重新选择 zip 文件",
+                    "the uploaded zip expired; please pick it again")}, 404)
+            only = None
+            if "p" in rq:
+                only = set(p.strip("/") for p in (rq.get("p") or []) if p.strip("/"))
+                if not only:
+                    return self._json({"ok": False, "error": T("没有选择要导入的内容",
+                                                              "nothing selected to restore")}, 400)
+            try:
+                res = bk_extract(ent["path"], base, only=only)
+            except zipfile.BadZipFile:
+                return self._json({"ok": False, "error": T("不是有效的 zip 备份文件",
+                                                          "not a valid zip backup file")}, 400)
+            except Exception as e:
+                return self._json({"ok": False, "error": T("导入失败：%s", "restore failed: %s") % e}, 500)
+            with RESTORE_LOCK:
+                RESTORE_TMP.pop(tok, None)
+            try:
+                os.remove(ent.get("path", ""))
+            except OSError:
+                pass
+            for k in list(BK_CACHE):
+                if k[0] == root_key:
+                    BK_CACHE.pop(k, None)
+            return self._json(res)
         try:
             length = int(self.headers.get("Content-Length") or 0)
         except ValueError:
@@ -4913,6 +5569,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             except (BrokenPipeError, ConnectionResetError):
                 pass
             return
+
+        if u.path == "/api/restore/inspect":
+            return self._api_restore_inspect()
 
         if u.path == "/api/restore":
             return self._api_restore(root_key)
@@ -5188,7 +5847,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
                                to_root, to_rel, bi, bt)
             try:
                 got = transfer(src, dst_dir, move=moving, mode=mode,
-                               progress=lambda n: _local_progress(job, n))
+                               progress=lambda n: _local_progress(job, n),
+                               on_file=lambda: _local_file_done(job))
+            except TransferCanceled:
+                _local_finish(job, False)
+                return self._json({"ok": False, "canceled": True,
+                                   "error": T("已取消", "cancelled")})
             except Exception as e:
                 _local_finish(job, False)
                 return self._json({"ok": False, "error": str(e)}, 500)

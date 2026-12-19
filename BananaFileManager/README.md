@@ -54,7 +54,7 @@ remembered per browser.
 - **多任务上传队列**：边传边加，进度框下面列出排队 / 暂停的任务，一个传完自动接下一个；整队一个「⏸ 暂停 / ▶ 继续」键和一个「✕ 取消上传」（点两下确认）
 - **断点续传**：4 MB 分片写到 `xxx.part`；暂停、断网、关掉页面都不丢进度，下次打开会把没传完的任务列出来（已传多少 / 还差多少 / 传到哪），重选一次同名文件从断点接着传；选「不要了」就把 `.part` 缓存删掉
 - **重名冲突提示**：替换 / 并存（自动改名 `xxx (1).nds`）/ 跳过这个，可勾选「对后续所有冲突都用这个选择」
-- **机内复制 / 移动 + 粘贴**：每行「复制」「移动」在「⬇ 下载」左边，到目标文件夹按「📋 粘贴」。同一张卡上是改名（秒完成），跨卡退化成复制 + 删源；重名自动加序号；复制完可连续粘贴，移动完剪贴板自动清空
+- **机内复制 / 移动 + 粘贴**：每行「复制」「移动」在「⬇ 下载」左边，到目标文件夹按「📋 粘贴」。同一张卡上是改名（秒完成），跨卡退化成复制 + 删源；右下角浮窗显示进度（第几项 / 当前文件 / 已用时间），目标已有同名项时先询问：跳过已存在的 / 自动改名并存 / 替换（文件夹合并，覆盖同名文件）；复制完可连续粘贴，移动完剪贴板自动清空
 - **搜索文件名**：工具栏「🔍 搜索文件名…」，在当前目录及子目录里递归找（勾「整张卡」从最外层找）；命中的字高亮，按「完全同名 → 开头匹配 → 包含」排序，每行写着所在目录，可直接「打开 / 📂 所在文件夹 / ⬇ 下载 / 复制 / 移动」。只比文件名、不读内容，最多 400 条、8 秒 / 20 万项预算；`.part` 不会出现
 - **排序**：点表头「名称 / 大小 / 修改时间」或搜索框右边的下拉框；文件夹始终排最前，选择记在本机
 - **多选批量**：勾上几行（或表头总开关），一次 ZIP 打包下载 / 复制 / 移动 / 删除；手机上勾选时底部条自动换成批量操作
@@ -75,7 +75,7 @@ remembered per browser.
 **方式一：一键脚本（推荐）**
 
 ```sh
-tar xzf BananaFileManager-2.3.tar.gz -C /data
+tar xzf BananaFileManager-2.4.tar.gz -C /data
 sh /data/BananaFileManager/install.sh
 ```
 
@@ -108,7 +108,7 @@ https://<掌机IP>:8443/    ← 加密；首次会报「证书不安全」→ �
 - **断点续传**：下次打开会列没传完的任务，选继续就重选一次同名文件从断点接着传
 - **重名**：上传前会读目标目录文件名，同名时问：替换 / 并存（`xxx (1).nds`）/ 跳过
 - **下载**：点文件名，或每行「⬇ 下载」（文件夹自动打包成 zip）
-- **复制 / 移动**：每行「复制」或「移动」→ 进目标文件夹 →「📋 粘贴」
+- **复制 / 移动**：每行「复制」或「移动」→ 进目标文件夹 →「📋 粘贴」；右下角浮窗显示进度，目标里已有同名项会先问：跳过 / 自动改名并存 / 替换
 - **语言**：右上角 🌐 切换中文 / English，立即生效并记在浏览器里；默认跟系统语言
 - **停止**：`sh /data/BananaFileManager/stop.sh`
 
@@ -148,6 +148,7 @@ https://<掌机IP>:8443/    ← 加密；首次会报「证书不安全」→ �
 
 ### 更新记录
 
+- **2.4** — 机内复制 / 移动：右下角进度浮窗（第几项 / 当前文件 / 已用时间 / 完成与失败状态）；目标已有同名项时先询问：跳过已存在的 / 自动改名并存 / 替换（文件夹合并，覆盖同名文件，写临时文件后原子替换）；/cp、/mv 新增 mode=keep|replace|skip
 - **2.3** — RG DS / RG DS Plus 双屏：上屏状态 / 地址 / 二维码 / 按键，下屏触摸 **HUD**（空闲时钟、实时上传进度 / 速度 / 剩余时间、传输完成卡片；触摸暂停 / 继续断点续传 / 取消两下确认）；防休眠对齐网页版（30 秒退出取消，10 分钟无操作或传输自动关，开启时上屏弹窗）；弹窗 / toast 不再上下屏重复；旧安装证书自动迁移，没有证书时只显示实际监听的 8080
 - **2.2** — 中英文合并成一个包：界面默认跟系统语言（`settings.conf` 的 `language=`），网页右上角 🌐 随时切（cookie `bfm_lang`），`BFM_LANG=zh|en` 可强制；掌机菜单显示二维码 + **Y 键防休眠**；网页加「🎮 智能传游戏」，ROM 按后缀自动归进 `roms/<机种>/`
 - **2.1.1** — 排序（名称 / 大小 / 修改时间，记在本机）、多选批量（一次 ZIP / 复制 / 移动 / 删除）
@@ -174,7 +175,7 @@ https://<掌机IP>:8443/    ← 加密；首次会报「证书不安全」→ �
 | **Upload queue** | keep adding files while one is uploading; batches run one after another behind a single Pause / Resume button and one Cancel upload button |
 | **Resume after a drop** | 4 MB chunks written to `xxx.part`; pause, lose Wi-Fi or close the page and the unfinished tasks are listed next time, continuing from the exact byte |
 | **Name conflicts** | Replace / Keep both (`name (1).nds`) / Skip, with "apply to all remaining" |
-| **Copy / move on the device** + paste | data never crosses the browser, so a 1 GB folder moves instantly on the same card; cross-card falls back to copy + delete |
+| **Copy / move on the device** + paste | data never crosses the browser, so a 1 GB folder moves instantly on the same card; cross-card falls back to copy + delete; a bottom-right popup shows progress, and same-name targets ask Skip / Keep both (auto-rename) / Replace (folders merge, same-name files overwritten) |
 | **Search by name** | recursive, under the current folder or the whole card; hits highlighted, sorted exact → prefix → contains, with a location column |
 | **Sort** | click Name / Size / Modified, or pick the order from the box next to the search field; folders stay on top and the choice is remembered |
 | **Multi-select** | tick rows (or the header box) and download them as one ZIP, copy them, move them or delete them in one go |
@@ -192,7 +193,7 @@ https://<掌机IP>:8443/    ← 加密；首次会报「证书不安全」→ �
 **One-shot script** (recommended). Copy the folder to the device and run:
 
 ```sh
-tar xzf BananaFileManager-2.3.tar.gz -C /data
+tar xzf BananaFileManager-2.4.tar.gz -C /data
 sh /data/BananaFileManager/install.sh
 ```
 
@@ -208,7 +209,7 @@ sh stop.sh
 python3 BananaFileManager.py     # or run it in the foreground
 ```
 
-**Drop-in folder** — `python3 tools/make-local-package.py 2.3` builds a zip whose
+**Drop-in folder** — `python3 tools/make-local-package.py 2.4` builds a zip whose
 `BananaFileManager/` folder (with `libs/`, `fonts/`, the certificate and the
 Ports entry) just goes under `/data`; then `sh start.sh`. Nothing to install.
 
@@ -228,7 +229,7 @@ party — the script only talks to the browser that opened it.
 - **Upload** — "⬆ Upload files" (multi-select), "📁 Upload folder", "🎮 Smart ROM", or drag things onto the page
 - **Pause / resume** — one button that turns into `▶ Resume`; the offsets stay on the device, and a page reload offers to continue where it stopped
 - **Conflicts** — you are asked per file, with a "use this for all" checkbox
-- **Copy / move** — click Copy or Move on a row, open the target folder, click 📋 Paste (paste as often as you like; Move clears the clipboard)
+- **Copy / move** — click Copy or Move on a row, open the target folder, click 📋 Paste (paste as often as you like; Move clears the clipboard); a bottom-right popup shows progress, and you are asked Skip / Keep both (auto-rename) / Replace when the target already has the same name
 - **Download** — the file name, or "⬇ Download" on the row; folders are zipped on the fly
 - **Search** — type part of a name, press Enter; tick "Whole card" to start from the top of the card
 - **Language** — 🌐 in the header switches 中文 / English; the choice is kept in a cookie for this browser
@@ -293,6 +294,7 @@ Joining the 5 GHz SSID is the only real speed-up (~+25–80%).
 
 ### Changelog
 
+- **2.4** — on-device copy / move: bottom-right progress popup (item N of M, current file, elapsed, done / failure state); when the target already has the same name it asks Skip existing / Keep both (auto-rename) / Replace (folders merge, same-name files are overwritten atomically through a temp file); /cp and /mv accept mode=keep|replace|skip
 - **2.3** — RG DS / RG DS Plus dual screens: top shows status / addresses / QR / buttons; the lower touch screen is a **HUD** (idle clock, live upload progress / speed / ETA, done card; tap to pause, resume from the breakpoint or cancel with a two-tap confirm). Sleep guard now matches the web page: no 30 s auto-exit, 10 min idle / no-transfer auto-off, popup notice on the top screen only; toasts show on the bottom screen only. Certificates are migrated from the old install; without a certificate only the actually listening 8080 is shown
 - **2.2** — one package for both languages (system language by default, 🌐 switch per browser, `BFM_LANG` override); QR code + Y sleep guard in the handheld menu; Smart ROM upload in the page
 - **2.1.1** — sort by name / size / modified (folders on top, remembered), and tick rows for one ZIP, one copy, one move or one delete

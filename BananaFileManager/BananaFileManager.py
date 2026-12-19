@@ -734,37 +734,79 @@ def _copy_file(src, dst):
         pass
 
 
-def _copy_tree(src, dst):
-    """递归复制。不用 shutil.copytree：它在 FAT 卡上会因 copystat 报错半途而废。"""
+def _copy_file_atomic(src, dst):
+    """replace 模式用：先写 <dst>.part 再原子替换，复制中途出错不会把原文件写残。"""
+    part = dst + ".part"
+    try:
+        _copy_file(src, part)
+        os.replace(part, dst)
+    except OSError:
+        try:
+            os.remove(part)
+        except OSError:
+            pass
+        raise
+
+
+def _copy_tree(src, dst, replace=False):
+    """递归复制。不用 shutil.copytree：它在 FAT 卡上会因 copystat 报错半途而废。
+    replace=True：目标里同名文件覆盖；同名文件夹合并（保留目标里多出来的文件）。"""
     os.makedirs(dst, exist_ok=True)
     for entry in os.scandir(src):
         s, d = entry.path, os.path.join(dst, entry.name)
         try:
             if entry.is_dir(follow_symlinks=False):
-                _copy_tree(s, d)
+                if replace and os.path.exists(d) and not os.path.isdir(d):
+                    os.remove(d)
+                _copy_tree(s, d, replace)
             elif entry.is_file(follow_symlinks=False):
-                _copy_file(s, d)
+                if replace and os.path.isdir(d) and not os.path.islink(d):
+                    shutil.rmtree(d)
+                if replace:
+                    _copy_file_atomic(s, d)
+                else:
+                    _copy_file(s, d)
         except OSError:
             continue  # 单个坏文件跳过，别让整次复制白干
 
 
-def transfer(src, dest_dir, move=False):
-    """把 src（文件或目录）搬进 dest_dir，重名自动改成 xxx (1)。返回最终文件名。"""
+def transfer(src, dest_dir, move=False, mode="keep"):
+    """把 src（文件或目录）搬进 dest_dir。返回最终文件名；mode=skip 跳过时返回 None。
+    mode: keep=重名自动改成 xxx (1)；replace=覆盖同名文件（文件夹合并）；skip=重名跳过。"""
+    if mode not in ("keep", "replace", "skip"):
+        mode = "keep"
     name = os.path.basename(src.rstrip(os.sep))
     dest = os.path.join(dest_dir, name)
-    if os.path.exists(dest) or os.path.exists(dest + ".part"):
+    if os.path.realpath(src) == os.path.realpath(dest):
+        if mode == "skip":
+            return None
+        if mode == "replace":
+            return name                 # 自己覆盖自己：什么都不用做
         dest = _unique_path(dest)
+    conflict = os.path.exists(dest) or os.path.exists(dest + ".part")
+    if conflict:
+        if mode == "skip":
+            return None
+        if mode == "keep":
+            dest = _unique_path(dest)
     is_dir = os.path.isdir(src)
-    if move:
+    if move and not os.path.exists(dest) and not os.path.exists(dest + ".part"):
         try:
             os.rename(src, dest)  # 同一分区：改名即可，零拷贝
             return os.path.basename(dest)
         except OSError:
             pass  # 跨分区（卡1 <-> 卡2）：退化成复制 + 删源
     if is_dir:
-        _copy_tree(src, dest)
+        if mode == "replace" and os.path.exists(dest) and not os.path.isdir(dest):
+            os.remove(dest)
+        _copy_tree(src, dest, replace=(mode == "replace"))
     else:
-        _copy_file(src, dest)
+        if mode == "replace" and os.path.isdir(dest) and not os.path.islink(dest):
+            shutil.rmtree(dest)
+        if mode == "replace":
+            _copy_file_atomic(src, dest)
+        else:
+            _copy_file(src, dest)
     if move:
         if is_dir:
             shutil.rmtree(src)
@@ -996,6 +1038,20 @@ small{color:#888}
 #upbox .qi .qn{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #upbox .qi .qp{color:#7a8fa6;font-variant-numeric:tabular-nums;white-space:nowrap}
 #upbox .qi.pz .qp{color:#c08a2b}
+#opbox{position:fixed;right:18px;bottom:18px;width:320px;background:#fff;border:1px solid #d6dde5;
+ border-radius:10px;box-shadow:0 8px 28px #0002;padding:12px 14px 13px;font-size:13px;display:none;z-index:98}
+#opbox .hd{display:flex;justify-content:space-between;align-items:center;font-weight:600;margin-bottom:8px;color:#333}
+#opbox .pct{color:#3a7bd5;font-variant-numeric:tabular-nums}
+#opbox .track{height:8px;background:#eef1f4;border-radius:5px;overflow:hidden;contain:paint}
+#opbox .fill{height:100%;width:100%;transform:scaleX(0);transform-origin:left center;
+ background:linear-gradient(90deg,#3a7bd5,#63abf0);border-radius:5px;
+ transition:transform .18s linear;will-change:transform}
+#opbox .fn{margin-top:8px;color:#444;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#opbox .meta{display:flex;justify-content:space-between;gap:10px;color:#777;font-size:12px;margin-top:4px;
+ font-variant-numeric:tabular-nums}
+#opbox .meta span:first-child{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#opbox.done{border-color:#bfe3c3}#opbox.done .fill{background:#43a047}#opbox.done .pct{color:#2e7d32}
+#opbox.err{border-color:#e6b3ae}#opbox.err .fill{background:#c0392b}#opbox.err .pct{color:#c0392b}
 #cfbox{position:fixed;inset:0;background:rgba(20,30,45,.45);display:none;align-items:center;
  justify-content:center;z-index:300}
 #cfbox.on{display:flex}
@@ -1014,6 +1070,20 @@ small{color:#888}
  background:#fff;border-radius:6px;cursor:pointer}
 #cfbox .cfb button.pri{background:#3a7bd5;border-color:#3a7bd5;color:#fff}
 #cfbox .cfb button.pri:hover{background:#2f6ac0}
+#pcbox{position:fixed;inset:0;background:rgba(20,30,45,.45);display:none;align-items:center;
+ justify-content:center;z-index:305}
+#pcbox.on{display:flex}
+#pcbox .cf{background:#fff;border-radius:12px;padding:20px 22px 16px;width:450px;max-width:92vw;
+ box-shadow:0 18px 50px #0004}
+#pcbox .cfh{font-size:16px;font-weight:700;color:#1a2b3c;margin-bottom:10px}
+#pcbox .cfn{font-family:monospace;background:#f4f7fa;border:1px solid #e2e8ef;border-radius:6px;
+ padding:7px 10px;font-size:12px;color:#2b4a67;word-break:break-all;margin-bottom:12px}
+#pcbox .cfq{font-size:13px;color:#5a6a7a;margin-bottom:8px}
+#pcbox .cfb{text-align:right}
+#pcbox .cfb button{padding:6px 12px;margin-left:6px;font-size:13px;border:1px solid #ccd2da;
+ background:#fff;border-radius:6px;cursor:pointer}
+#pcbox .cfb button.pri{background:#3a7bd5;border-color:#3a7bd5;color:#fff}
+#pcbox .cfb button.pri:hover{background:#2f6ac0}
 #dropov{position:fixed;inset:0;background:rgba(58,123,213,.10);border:3px dashed #3a7bd5;display:none;
  align-items:center;justify-content:center;z-index:200}
 #dropov.on{display:flex}
@@ -1061,6 +1131,11 @@ html.dark #upbox .qi{color:#a9b7c6}
 html.dark #upbox .acts button{background:#232c37;border-color:#34506b;color:#9fc8f0}
 html.dark #upbox .acts #upcancel{border-color:#5a3a3a;color:#ef8a80}
 html.dark #upbox .acts #upcancel.arm{background:#a93226;border-color:#a93226;color:#fff}
+html.dark #opbox{background:#1a212a;border-color:#2c3642;box-shadow:0 10px 30px #0007}
+html.dark #opbox .hd{color:#dfe6ee}
+html.dark #opbox .track{background:#232c37}
+html.dark #opbox .fn{color:#c7d3df}
+html.dark #opbox .meta{color:#8b9aab}
 html.dark #rsbox,html.dark #cfbox{background:rgba(4,7,10,.62)}
 html.dark #rsbox .rs,html.dark #cfbox .cf{background:#1a212a;box-shadow:0 18px 50px #0009}
 html.dark #rsbox .rsh,html.dark #cfbox .cfh{color:#eaf0f6}
@@ -1077,6 +1152,14 @@ html.dark #rsbox .rlb button.pri:hover,html.dark #cfbox .cfb button.pri:hover{ba
 html.dark #rsbox .rlb button.warn,html.dark #rsbox .rsb button.warn{color:#ef8a80;border-color:#5a3a3a}
 html.dark #rsbox .rsl a{color:#7d8fa3}
 html.dark #cfbox .cfa a{color:#ef8a80}
+html.dark #pcbox{background:rgba(4,7,10,.62)}
+html.dark #pcbox .cf{background:#1a212a;box-shadow:0 18px 50px #0009}
+html.dark #pcbox .cfh{color:#eaf0f6}
+html.dark #pcbox .cfn{background:#131a22;border-color:#2c3642;color:#a8cdf0}
+html.dark #pcbox .cfq{color:#a9b7c6}
+html.dark #pcbox .cfb button{background:#232c37;border-color:#33404e;color:#dfe6ee}
+html.dark #pcbox .cfb button.pri{background:#3a7bd5;border-color:#3a7bd5;color:#fff}
+html.dark #pcbox .cfb button.pri:hover{background:#2f6ac0}
 html.dark #dropov{background:rgba(58,123,213,.16)}
 html.dark #dropov .box{background:#1a212a;border-color:#32404f;color:#9fc8f0;box-shadow:0 12px 40px #0007}
 html.dark #dropov .box small{color:#7d8fa3}
@@ -1179,6 +1262,23 @@ html.dark .bar select{background:#232c37;border-color:#33404e;color:#cfe0f2}
   <div class="acts"><button id="uppause" onclick="togglePause()">⏸ 暂停上传</button><button id="upcancel" onclick="cancelAll()">✕ 取消上传</button></div>
   <div class="note" id="upnote">上传中可以自由切换目录浏览，上传不会中断；一次选的多批文件会排成队列，一个接一个传；暂停后点「继续上传」接着传</div>
 </div>
+<div id="opbox">
+  <div class="hd"><span id="opt">正在移动</span><span class="pct" id="oppct">0%</span></div>
+  <div class="track"><div class="fill" id="opfill"></div></div>
+  <div class="fn" id="opfn"></div>
+  <div class="meta"><span id="opdir"></span><span id="optm"></span></div>
+</div>
+<div id="pcbox"><div class="cf">
+  <div class="cfh" id="pctitle">⚠️ 目标文件夹里已有同名项</div>
+  <div class="cfn" id="pcnames"></div>
+  <div class="cfq" id="pcq">要怎么处理？</div>
+  <div class="cfb">
+    <button onclick="pcDo(null)">取消</button>
+    <button onclick="pcDo('skip')">跳过已存在的</button>
+    <button onclick="pcDo('keep')">自动改名并存</button>
+    <button class="pri" onclick="pcDo('replace')">替换</button>
+  </div>
+</div></div>
 <div id="cfbox"><div class="cf">
   <div class="cfh">⚠️ 文件已存在</div>
   <div class="cfn" id="cfname"></div>
@@ -1268,7 +1368,7 @@ function lsNames(sub,RB,BASE){
 
 /* ---------- 复制 / 移动 + 粘贴：掌机内部直接搬，浏览器只发一个请求 ---------- */
 const CKEY='bfm_clip';
-let CLIP=null;
+let CLIP=null,PASTE_BUSY=false;
 function clipLoad(){try{let s=localStorage.getItem(CKEY);return s?JSON.parse(s):null}catch(e){return null}}
 function clipStore(o){try{
  if(o)localStorage.setItem(CKEY,JSON.stringify(o));else localStorage.removeItem(CKEY)}catch(e){}}
@@ -1296,36 +1396,105 @@ function renderPaste(){
    m.textContent=(CLIP.mode==='move')?'📋 粘贴（移动）':'📋 粘贴'}
   else{m.disabled=true;m.classList.add('off');m.textContent='📋 粘贴'}}
 }
+/* 机内复制 / 移动：右下角进度浮窗 + 重名覆盖询问 */
+const OE={box:document.getElementById('opbox'),t:document.getElementById('opt'),
+ pct:document.getElementById('oppct'),fill:document.getElementById('opfill'),
+ fn:document.getElementById('opfn'),dir:document.getElementById('opdir'),
+ tm:document.getElementById('optm')};
+function opShow(mv,total){
+ OE.box.classList.remove('done','err');OE.box.style.display='block';
+ OE.t.textContent=(mv?'正在移动':'正在复制')+' 0 / '+total;
+ OE.pct.textContent='0%';OE.fill.style.transform='scaleX(0)';
+ OE.fn.textContent='';OE.dir.textContent='→ '+(P?'/'+P:'根目录');OE.tm.textContent='';
+}
+function opProgress(mv,i,total,name,t0){
+ let x=total?Math.min(100,i*100/total):0;
+ OE.t.textContent=(mv?'正在移动 ':'正在复制 ')+i+' / '+total;
+ OE.pct.textContent=(total?Math.floor(x):0)+'%';
+ OE.fill.style.transform='scaleX('+(x/100).toFixed(3)+')';
+ OE.fn.textContent=name||'';
+ OE.tm.textContent=((Date.now()-t0)/1000).toFixed(1)+' 秒';
+}
+function opDone(mv,total,bad,t0){
+ let s=((Date.now()-t0)/1000).toFixed(1)+' 秒';
+ if(bad){
+  OE.box.classList.add('err');OE.fill.style.transform='scaleX(1)';
+  OE.t.textContent=(mv?'移动':'复制')+'未全部完成';
+  OE.pct.textContent=bad+' 项失败';OE.fn.textContent='';OE.tm.textContent=s;
+ }else{
+  OE.box.classList.add('done');OE.fill.style.transform='scaleX(1)';
+  OE.t.textContent=(mv?'已移动 ':'已复制 ')+total+' 项';
+  OE.pct.textContent='100%';OE.fn.textContent='';OE.tm.textContent=s;
+ }
+ setTimeout(function(){OE.box.style.display='none'},2200);
+}
+let PCFUN=null;
+function askPasteConflict(names){
+ return new Promise(function(res){
+  let el=document.getElementById('pcbox');
+  document.getElementById('pctitle').textContent='⚠️ 目标文件夹里已有同名项';
+  document.getElementById('pcnames').textContent=names.slice(0,6).join('、')
+    +(names.length>6?' … 等 '+names.length+' 项':'');
+  document.getElementById('pcq').textContent='这 '+names.length+' 项在目标文件夹里已经有同名的了，要怎么处理？';
+  el.classList.add('on');
+  PCFUN=function(a){el.classList.remove('on');PCFUN=null;res(a)};
+ })}
+function pcDo(a){if(PCFUN)PCFUN(a)}
 function pasteClip(){
  let list=clipList();
- if(!list.length)return;
- let mv=(CLIP.mode==='move'),nm=CLIP.name,root=CLIP.root,to=P,i=0,bad=[],got='',t0=Date.now();
- touchAct();
- if(list.length===1)st('正在'+(mv?'移动':'复制')+'：'+nm+' …（大文件夹要等一会儿，先别关页面）');
- function step(){
-  if(i>=list.length){
-   let s=((Date.now()-t0)/1000).toFixed(1)+' 秒',n=list.length;
-   if(mv){CLIP=null;clipStore(null);renderPaste()}
-   if(bad.length)st('有 '+bad.length+' / '+n+' 项没做成（'+s+'）：'+bad.slice(0,3).join('，')
-     +(bad.length>3?' …':''));
-   else if(n===1)st('已'+(mv?'移动':'复制')+'：'+(got||nm)+'（'+s+'）'
-     +((got&&got!==nm)?'　目标里已有同名，自动加了序号':''));
-   else st('已'+(mv?'移动':'复制')+' '+n+' 项（'+s+'）');
-   setTimeout(refresh,900);   /* 留一点时间让人看清提示 */
-   return;
+ if(!list.length||PASTE_BUSY)return;
+ let mv=(CLIP.mode==='move'),nm=CLIP.name,root=CLIP.root,to=P;
+ PASTE_BUSY=true;touchAct();
+ let names=list.map(function(p){return decodeURIComponent(p.split('/').pop())});
+ fetch('/ls?root='+encodeURIComponent(R)+'&p='+encodeURIComponent(to))
+  .then(r=>r.json()).then(function(j){return new Set(j&&j.ok?(j.names||[]):[])})
+  .catch(function(){return new Set()})
+  .then(function(have){
+   let clashes=names.filter(function(n){return have.has(n)});
+   if(!clashes.length){startPaste('keep',list);return}
+   return askPasteConflict(clashes).then(function(act){
+    if(!act){PASTE_BUSY=false;st('已取消'+(mv?'移动':'复制'));return}
+    if(act==='skip'){
+     let rest=list.filter(function(p,i){return !have.has(names[i])});
+     if(!rest.length){PASTE_BUSY=false;st('都跳过了：目标文件夹里已经有同名项');return}
+     startPaste('keep',rest);return
+    }
+    startPaste(act,list);
+   })
+  });
+ function startPaste(mode,arr){
+  let total=arr.length,i=0,bad=[],got='',t0=Date.now();
+  opShow(mv,total);
+  if(total===1)st('正在'+(mv?'移动':'复制')+'：'+nm+' …（大文件夹要等一会儿，先别关页面）');
+  function step(){
+   if(i>=total){
+    PASTE_BUSY=false;
+    let s=((Date.now()-t0)/1000).toFixed(1)+' 秒';
+    if(mv){CLIP=null;clipStore(null);renderPaste()}
+    opDone(mv,total,bad.length,t0);
+    if(bad.length)st('有 '+bad.length+' / '+total+' 项没做成（'+s+'）：'+bad.slice(0,3).join('，')
+      +(bad.length>3?' …':''));
+    else if(total===1)st('已'+(mv?'移动':'复制')+'：'+(got||nm)+'（'+s+'）'
+      +((got&&got!==nm&&mode==='keep')?'　目标里已有同名，自动加了序号':''));
+    else st('已'+(mv?'移动':'复制')+' '+total+' 项（'+s+'）');
+    setTimeout(refresh,1700);   /* 留一点时间让人看清提示 */
+    return;
+   }
+   let p=arr[i],cur=names[list.indexOf(p)]||decodeURIComponent(p.split('/').pop());
+   i++;
+   opProgress(mv,i,total,cur,t0);
+   if(total>1)st('正在'+(mv?'移动':'复制')+'：'+i+' / '+total+' …');
+   fetch('/'+(mv?'mv':'cp')+'?root='+encodeURIComponent(root)
+     +'&toRoot='+encodeURIComponent(R)+'&p='+encodeURIComponent(p)
+     +'&to='+encodeURIComponent(to)+'&mode='+encodeURIComponent(mode))
+    .then(r=>r.json()).then(function(j){
+     if(j&&j.ok){if(!j.skipped&&j.name){got=j.name}}
+     else bad.push(decodeURIComponent(p));
+     step()})
+    .catch(function(){bad.push(decodeURIComponent(p));step()});
   }
-  let p=list[i++];
-  if(list.length>1)st('正在'+(mv?'移动':'复制')+'：'+i+' / '+list.length+' …');
-  fetch('/'+(mv?'mv':'cp')+'?root='+encodeURIComponent(root)
-    +'&toRoot='+encodeURIComponent(R)+'&p='+encodeURIComponent(p)
-    +'&to='+encodeURIComponent(to))
-   .then(r=>r.json()).then(function(j){
-    if(j&&j.ok){if(j.name)got=j.name}
-    else bad.push(decodeURIComponent(p));
-    step()})
-   .catch(function(){bad.push(decodeURIComponent(p));step()});
- }
- step()}
+  step()}
+}
 
 /* ---------- 深色主题：存在本地，刷新 / 换目录都保持 ---------- */
 const THKEY='bfm_theme';
@@ -2309,6 +2478,20 @@ small{color:#888}
 #upbox .qi .qn{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #upbox .qi .qp{color:#7a8fa6;font-variant-numeric:tabular-nums;white-space:nowrap}
 #upbox .qi.pz .qp{color:#c08a2b}
+#opbox{position:fixed;right:18px;bottom:18px;width:320px;background:#fff;border:1px solid #d6dde5;
+ border-radius:10px;box-shadow:0 8px 28px #0002;padding:12px 14px 13px;font-size:13px;display:none;z-index:98}
+#opbox .hd{display:flex;justify-content:space-between;align-items:center;font-weight:600;margin-bottom:8px;color:#333}
+#opbox .pct{color:#3a7bd5;font-variant-numeric:tabular-nums}
+#opbox .track{height:8px;background:#eef1f4;border-radius:5px;overflow:hidden;contain:paint}
+#opbox .fill{height:100%;width:100%;transform:scaleX(0);transform-origin:left center;
+ background:linear-gradient(90deg,#3a7bd5,#63abf0);border-radius:5px;
+ transition:transform .18s linear;will-change:transform}
+#opbox .fn{margin-top:8px;color:#444;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#opbox .meta{display:flex;justify-content:space-between;gap:10px;color:#777;font-size:12px;margin-top:4px;
+ font-variant-numeric:tabular-nums}
+#opbox .meta span:first-child{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#opbox.done{border-color:#bfe3c3}#opbox.done .fill{background:#43a047}#opbox.done .pct{color:#2e7d32}
+#opbox.err{border-color:#e6b3ae}#opbox.err .fill{background:#c0392b}#opbox.err .pct{color:#c0392b}
 #cfbox{position:fixed;inset:0;background:rgba(20,30,45,.45);display:none;align-items:center;
  justify-content:center;z-index:300}
 #cfbox.on{display:flex}
@@ -2327,6 +2510,20 @@ small{color:#888}
  background:#fff;border-radius:6px;cursor:pointer}
 #cfbox .cfb button.pri{background:#3a7bd5;border-color:#3a7bd5;color:#fff}
 #cfbox .cfb button.pri:hover{background:#2f6ac0}
+#pcbox{position:fixed;inset:0;background:rgba(20,30,45,.45);display:none;align-items:center;
+ justify-content:center;z-index:305}
+#pcbox.on{display:flex}
+#pcbox .cf{background:#fff;border-radius:12px;padding:20px 22px 16px;width:450px;max-width:92vw;
+ box-shadow:0 18px 50px #0004}
+#pcbox .cfh{font-size:16px;font-weight:700;color:#1a2b3c;margin-bottom:10px}
+#pcbox .cfn{font-family:monospace;background:#f4f7fa;border:1px solid #e2e8ef;border-radius:6px;
+ padding:7px 10px;font-size:12px;color:#2b4a67;word-break:break-all;margin-bottom:12px}
+#pcbox .cfq{font-size:13px;color:#5a6a7a;margin-bottom:8px}
+#pcbox .cfb{text-align:right}
+#pcbox .cfb button{padding:6px 12px;margin-left:6px;font-size:13px;border:1px solid #ccd2da;
+ background:#fff;border-radius:6px;cursor:pointer}
+#pcbox .cfb button.pri{background:#3a7bd5;border-color:#3a7bd5;color:#fff}
+#pcbox .cfb button.pri:hover{background:#2f6ac0}
 #dropov{position:fixed;inset:0;background:rgba(58,123,213,.10);border:3px dashed #3a7bd5;display:none;
  align-items:center;justify-content:center;z-index:200}
 #dropov.on{display:flex}
@@ -2374,6 +2571,11 @@ html.dark #upbox .qi{color:#a9b7c6}
 html.dark #upbox .acts button{background:#232c37;border-color:#34506b;color:#9fc8f0}
 html.dark #upbox .acts #upcancel{border-color:#5a3a3a;color:#ef8a80}
 html.dark #upbox .acts #upcancel.arm{background:#a93226;border-color:#a93226;color:#fff}
+html.dark #opbox{background:#1a212a;border-color:#2c3642;box-shadow:0 10px 30px #0007}
+html.dark #opbox .hd{color:#dfe6ee}
+html.dark #opbox .track{background:#232c37}
+html.dark #opbox .fn{color:#c7d3df}
+html.dark #opbox .meta{color:#8b9aab}
 html.dark #rsbox,html.dark #cfbox{background:rgba(4,7,10,.62)}
 html.dark #rsbox .rs,html.dark #cfbox .cf{background:#1a212a;box-shadow:0 18px 50px #0009}
 html.dark #rsbox .rsh,html.dark #cfbox .cfh{color:#eaf0f6}
@@ -2390,6 +2592,14 @@ html.dark #rsbox .rlb button.pri:hover,html.dark #cfbox .cfb button.pri:hover{ba
 html.dark #rsbox .rlb button.warn,html.dark #rsbox .rsb button.warn{color:#ef8a80;border-color:#5a3a3a}
 html.dark #rsbox .rsl a{color:#7d8fa3}
 html.dark #cfbox .cfa a{color:#ef8a80}
+html.dark #pcbox{background:rgba(4,7,10,.62)}
+html.dark #pcbox .cf{background:#1a212a;box-shadow:0 18px 50px #0009}
+html.dark #pcbox .cfh{color:#eaf0f6}
+html.dark #pcbox .cfn{background:#131a22;border-color:#2c3642;color:#a8cdf0}
+html.dark #pcbox .cfq{color:#a9b7c6}
+html.dark #pcbox .cfb button{background:#232c37;border-color:#33404e;color:#dfe6ee}
+html.dark #pcbox .cfb button.pri{background:#3a7bd5;border-color:#3a7bd5;color:#fff}
+html.dark #pcbox .cfb button.pri:hover{background:#2f6ac0}
 html.dark #dropov{background:rgba(58,123,213,.16)}
 html.dark #dropov .box{background:#1a212a;border-color:#32404f;color:#9fc8f0;box-shadow:0 12px 40px #0007}
 html.dark #dropov .box small{color:#7d8fa3}
@@ -2492,6 +2702,23 @@ html.dark .bar select{background:#232c37;border-color:#33404e;color:#cfe0f2}
   <div class="acts"><button id="uppause" onclick="togglePause()">⏸ Pause</button><button id="upcancel" onclick="cancelAll()">✕ Cancel upload</button></div>
   <div class="note" id="upnote">You can browse other folders while uploading; batches you add line up in a queue and go one after another. After a pause, click Resume to carry on</div>
 </div>
+<div id="opbox">
+  <div class="hd"><span id="opt">Moving</span><span class="pct" id="oppct">0%</span></div>
+  <div class="track"><div class="fill" id="opfill"></div></div>
+  <div class="fn" id="opfn"></div>
+  <div class="meta"><span id="opdir"></span><span id="optm"></span></div>
+</div>
+<div id="pcbox"><div class="cf">
+  <div class="cfh" id="pctitle">⚠️ The target folder already has items with these names</div>
+  <div class="cfn" id="pcnames"></div>
+  <div class="cfq" id="pcq">What should happen?</div>
+  <div class="cfb">
+    <button onclick="pcDo(null)">Cancel</button>
+    <button onclick="pcDo('skip')">Skip existing</button>
+    <button onclick="pcDo('keep')">Keep both (auto-rename)</button>
+    <button class="pri" onclick="pcDo('replace')">Replace</button>
+  </div>
+</div></div>
 <div id="cfbox"><div class="cf">
   <div class="cfh">⚠️ File already exists</div>
   <div class="cfn" id="cfname"></div>
@@ -2581,7 +2808,7 @@ function lsNames(sub,RB,BASE){
 
 /* ---------- copy / move + paste: done on the device, the browser sends one request ---------- */
 const CKEY='bfm_clip';
-let CLIP=null;
+let CLIP=null,PASTE_BUSY=false;
 function clipLoad(){try{let s=localStorage.getItem(CKEY);return s?JSON.parse(s):null}catch(e){return null}}
 function clipStore(o){try{
  if(o)localStorage.setItem(CKEY,JSON.stringify(o));else localStorage.removeItem(CKEY)}catch(e){}}
@@ -2609,36 +2836,105 @@ function renderPaste(){
    m.textContent=(CLIP.mode==='move')?'📋 Paste (move)':'📋 Paste'}
   else{m.disabled=true;m.classList.add('off');m.textContent='📋 Paste'}}
 }
+/* internal copy / move: bottom-right progress popup + overwrite prompt */
+const OE={box:document.getElementById('opbox'),t:document.getElementById('opt'),
+ pct:document.getElementById('oppct'),fill:document.getElementById('opfill'),
+ fn:document.getElementById('opfn'),dir:document.getElementById('opdir'),
+ tm:document.getElementById('optm')};
+function opShow(mv,total){
+ OE.box.classList.remove('done','err');OE.box.style.display='block';
+ OE.t.textContent=(mv?'Moving ':'Copying ')+'0 / '+total;
+ OE.pct.textContent='0%';OE.fill.style.transform='scaleX(0)';
+ OE.fn.textContent='';OE.dir.textContent='→ '+(P?'/'+P:'Root');OE.tm.textContent='';
+}
+function opProgress(mv,i,total,name,t0){
+ let x=total?Math.min(100,i*100/total):0;
+ OE.t.textContent=(mv?'Moving ':'Copying ')+i+' / '+total;
+ OE.pct.textContent=(total?Math.floor(x):0)+'%';
+ OE.fill.style.transform='scaleX('+(x/100).toFixed(3)+')';
+ OE.fn.textContent=name||'';
+ OE.tm.textContent=((Date.now()-t0)/1000).toFixed(1)+' s';
+}
+function opDone(mv,total,bad,t0){
+ let s=((Date.now()-t0)/1000).toFixed(1)+' s';
+ if(bad){
+  OE.box.classList.add('err');OE.fill.style.transform='scaleX(1)';
+  OE.t.textContent=(mv?'Move':'Copy')+' did not finish everything';
+  OE.pct.textContent=bad+' failed';OE.fn.textContent='';OE.tm.textContent=s;
+ }else{
+  OE.box.classList.add('done');OE.fill.style.transform='scaleX(1)';
+  OE.t.textContent=(mv?'Moved ':'Copied ')+total+(total===1?' item':' items');
+  OE.pct.textContent='100%';OE.fn.textContent='';OE.tm.textContent=s;
+ }
+ setTimeout(function(){OE.box.style.display='none'},2200);
+}
+let PCFUN=null;
+function askPasteConflict(names){
+ return new Promise(function(res){
+  let el=document.getElementById('pcbox');
+  document.getElementById('pctitle').textContent='⚠️ The target folder already has items with these names';
+  document.getElementById('pcnames').textContent=names.slice(0,6).join(', ')
+    +(names.length>6?' … and '+(names.length-6)+' more':'');
+  document.getElementById('pcq').textContent='These '+names.length+' item(s) already exist in the target folder. What should happen?';
+  el.classList.add('on');
+  PCFUN=function(a){el.classList.remove('on');PCFUN=null;res(a)};
+ })}
+function pcDo(a){if(PCFUN)PCFUN(a)}
 function pasteClip(){
  let list=clipList();
- if(!list.length)return;
- let mv=(CLIP.mode==='move'),nm=CLIP.name,root=CLIP.root,to=P,i=0,bad=[],got='',t0=Date.now();
- touchAct();
- if(list.length===1)st('Working: '+(mv?'move':'copy')+': '+nm+' … (a big folder takes a moment, do not close the page)');
- function step(){
-  if(i>=list.length){
-   let s=((Date.now()-t0)/1000).toFixed(1)+' s',n=list.length;
-   if(mv){CLIP=null;clipStore(null);renderPaste()}
-   if(bad.length)st('Failed on '+bad.length+' of '+n+' ('+s+'): '+bad.slice(0,3).join(', ')
-     +(bad.length>3?' …':''));
-   else if(n===1)st('Done: '+(mv?'move':'copy')+': '+(got||nm)+' ('+s+')'
-     +((got&&got!==nm)?' - a name clash in the target, a number was added':''));
-   else st('Done: '+(mv?'moved':'copied')+' '+n+' items ('+s+')');
-   setTimeout(refresh,900);   /* leave the message up long enough to read */
-   return;
+ if(!list.length||PASTE_BUSY)return;
+ let mv=(CLIP.mode==='move'),nm=CLIP.name,root=CLIP.root,to=P;
+ PASTE_BUSY=true;touchAct();
+ let names=list.map(function(p){return decodeURIComponent(p.split('/').pop())});
+ fetch('/ls?root='+encodeURIComponent(R)+'&p='+encodeURIComponent(to))
+  .then(r=>r.json()).then(function(j){return new Set(j&&j.ok?(j.names||[]):[])})
+  .catch(function(){return new Set()})
+  .then(function(have){
+   let clashes=names.filter(function(n){return have.has(n)});
+   if(!clashes.length){startPaste('keep',list);return}
+   return askPasteConflict(clashes).then(function(act){
+    if(!act){PASTE_BUSY=false;st('Cancelled '+(mv?'move':'copy'));return}
+    if(act==='skip'){
+     let rest=list.filter(function(p,i){return !have.has(names[i])});
+     if(!rest.length){PASTE_BUSY=false;st('Skipped: the target folder already has items with those names');return}
+     startPaste('keep',rest);return
+    }
+    startPaste(act,list);
+   })
+  });
+ function startPaste(mode,arr){
+  let total=arr.length,i=0,bad=[],got='',t0=Date.now();
+  opShow(mv,total);
+  if(total===1)st('Working: '+(mv?'move':'copy')+': '+nm+' … (a big folder takes a moment, do not close the page)');
+  function step(){
+   if(i>=total){
+    PASTE_BUSY=false;
+    let s=((Date.now()-t0)/1000).toFixed(1)+' s';
+    if(mv){CLIP=null;clipStore(null);renderPaste()}
+    opDone(mv,total,bad.length,t0);
+    if(bad.length)st('Failed on '+bad.length+' of '+total+' ('+s+'): '+bad.slice(0,3).join(', ')
+      +(bad.length>3?' …':''));
+    else if(total===1)st('Done: '+(mv?'move':'copy')+': '+(got||nm)+' ('+s+')'
+      +((got&&got!==nm&&mode==='keep')?' - a name clash in the target, a number was added':''));
+    else st('Done: '+(mv?'moved':'copied')+' '+total+' items ('+s+')');
+    setTimeout(refresh,1700);   /* leave the message up long enough to read */
+    return;
+   }
+   let p=arr[i],cur=names[list.indexOf(p)]||decodeURIComponent(p.split('/').pop());
+   i++;
+   opProgress(mv,i,total,cur,t0);
+   if(total>1)st((mv?'Moving ':'Copying ')+i+' / '+total+' …');
+   fetch('/'+(mv?'mv':'cp')+'?root='+encodeURIComponent(root)
+     +'&toRoot='+encodeURIComponent(R)+'&p='+encodeURIComponent(p)
+     +'&to='+encodeURIComponent(to)+'&mode='+encodeURIComponent(mode))
+    .then(r=>r.json()).then(function(j){
+     if(j&&j.ok){if(!j.skipped&&j.name){got=j.name}}
+     else bad.push(decodeURIComponent(p));
+     step()})
+    .catch(function(){bad.push(decodeURIComponent(p));step()});
   }
-  let p=list[i++];
-  if(list.length>1)st((mv?'Moving ':'Copying ')+i+' / '+list.length+' …');
-  fetch('/'+(mv?'mv':'cp')+'?root='+encodeURIComponent(root)
-    +'&toRoot='+encodeURIComponent(R)+'&p='+encodeURIComponent(p)
-    +'&to='+encodeURIComponent(to))
-   .then(r=>r.json()).then(function(j){
-    if(j&&j.ok){if(j.name)got=j.name}
-    else bad.push(decodeURIComponent(p));
-    step()})
-   .catch(function(){bad.push(decodeURIComponent(p));step()});
- }
- step()}
+  step()}
+}
 
 /* ---------- dark theme: stored locally, survives reloads and folder changes ---------- */
 const THKEY='bfm_theme';
@@ -3564,7 +3860,7 @@ def render_index(root_key, rel, entries, msg="", app=False):
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
-    server_version = "BananaFileManager/2.3"
+    server_version = "BananaFileManager/2.4"
     # 读超时：客户端宣称的长度比实际发的多时，别把线程吊死在那里
     timeout = 120
 
@@ -3928,10 +4224,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
             moving = (u.path == "/mv")
             if moving and os.path.dirname(src) == dst_dir:
                 return self._json({"ok": False, "error": T("它已经在这个文件夹里了", "it is already in this folder")}, 400)
+            # mode：keep=重名自动改名（默认，兼容旧前端）；replace=覆盖同名；skip=重名跳过
+            mode = ((q.get("mode") or ["keep"])[0] or "keep").strip().lower()
+            if mode not in ("keep", "replace", "skip"):
+                mode = "keep"
             try:
-                got = transfer(src, dst_dir, move=moving)
+                got = transfer(src, dst_dir, move=moving, mode=mode)
             except Exception as e:
                 return self._json({"ok": False, "error": str(e)}, 500)
+            if got is None:
+                return self._json({"ok": True, "skipped": True})
             return self._json({"ok": True, "name": got})
 
         if u.path == "/upart":

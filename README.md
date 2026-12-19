@@ -14,6 +14,36 @@ menu with dual-screen HUD.
 给掌机用的浏览器文件服务器：同一个 Wi-Fi 下的电脑或手机的浏览器里就能浏览、上传、
 下载掌机文件，不用数据线、不用 SMB 映射。纯 Python 3 标准库，一个文件，零依赖。
 
+## 2.5 新增功能 / What's New in 2.5
+
+- **掌机电量显示**：掌机菜单上屏右上角显示掌机电量（百分比 + 电池图标），充电时电池图标内叠金色闪电并整块变绿，充满绿色，≤15% 低电红色；读不到电池节点时退回原来的副标题
+- **打开即自动开服务**：掌机端每次打开菜单都默认开启服务（未运行会先自动拉起），A 键仍可手动启停
+- **机内复制 / 移动增强**：右下角浮窗显示进度、大小 / 速度（平均速度兜底）/ 剩余时间、文件夹内文件计数与当前正在传输的文件名（文件夹内显示「文件夹/文件」）；浮窗自适应宽度，长文件名和目标路径换行不截断；支持暂停 / 继续 / 取消（网页浮窗与掌机下屏 HUD 均可控制），取消会清理半成品并保留源文件；传输中可自由切换目录、浮窗不消失，刷新页面后自动接上进度
+- **掌机下屏 HUD 实时显示机内复制 / 移动进度**：操作类型、文件名、百分比、大小、速度、剩余时间、第几项
+- **卡1 / 卡2 切换保留当前相对目录**：目标卡缺少该目录时回到上次在这张卡停留的目录（浏览器本地按卡记住，提示语注明原路径与落点）
+- **一键备份配置 / 一键导入配置**：按卡打包 roms（可按机种勾选）、金手指、着色器、store 与存档相关目录为 zip；导入提供两种模式——**选择导入**（浏览器本机解析 zip，按分组 / 条目勾选后再上传恢复，列表瞬间出现）与**全部导入**（不读取压缩包，直接上传整包解压恢复全部内容），上传时显示百分比
+- **上传体验优化**：文件夹 / 多文件上传期间（建目录、重名确认、准备下一文件等间隙）掌机下屏 HUD 保持传输状态不闪回时钟；整批全部成功传完才提示完成，完成弹窗显示总文件夹名（多文件夹为「文件夹 等 N 项」）与整批总容量；上传进度弹窗加宽到 360px 并限制在视口内
+- **网页与掌机 HUD 双向响应提速**：网页上传心跳 200ms、网页进度浮窗 250ms 轮询，暂停 / 继续 / 取消即时同步
+- **整批百分比**：掌机 HUD 与上屏提示的上传百分比按整个文件夹 / 整批总大小计算，下屏进度条仍按当前文件进度显示
+
+## 2.4 新增功能 / What's New in 2.4
+
+- **机内复制 / 移动**：右下角进度浮窗（第几项 / 当前文件 / 已用时间 / 完成与失败状态）
+- **重名处理**：目标已有同名项时先询问——**跳过已存在的 / 自动改名并存 / 替换**（文件夹合并并覆盖同名文件）；`/cp`、`/mv` 新增 `mode=keep|replace|skip`
+
+- **Battery pill**: the handheld menu's top screen shows the battery level in the top-right corner (percent + battery icon); while charging a gold bolt is drawn inside the icon and the pill turns green, full is green, ≤15% is red, and it falls back to the old caption when no battery node exists
+- **Server auto-start on open**: the server is turned on automatically every time the handheld menu opens (started first if it was off); A still toggles it manually
+- **On-device copy / move upgrades**: the bottom-right popup shows progress, size / speed (with an average-speed fallback) / ETA, file count inside folders and the file currently being transferred (shown as folder/file); the popup adapts its width and wraps long names and target paths; pause / resume / cancel work from both the web popup and the handheld lower-screen HUD, cancelling cleans up partial output while keeping the source; you can browse other folders while it runs and the task reattaches after a page refresh
+- **Handheld lower-screen HUD** shows live internal copy / move progress: operation, file name, percent, size, speed, ETA and item N of M
+- **Card 1 / Card 2 switch keeps the current relative folder**: if the target card lacks that folder it falls back to the folder last used on that card (remembered per card in the browser, with the notice naming both path and landing spot)
+- **One-click config backup / restore**: pack roms (per system), cheats, shaders, store and save-related folders of a chosen card into a zip; restore comes in two modes — **Selective** (the browser reads the zip locally first, lets you tick groups / items, then uploads and restores; the list appears instantly) and **All** (does not read the zip at all, uploads the whole package and extracts everything), with upload percentage shown
+- **Upload experience**: during folder / multi-file uploads (creating folders, duplicate-name prompts, preparing the next file) the handheld lower-screen HUD stays in the transfer state instead of flashing back to the clock; the completion popup appears only when the whole batch succeeds and shows the total folder name (「Folder 等 N 项」 for several folders) and the batch total size; the upload progress dialog is widened to 360px and clamped to the viewport
+- **Faster two-way web ↔ handheld HUD control**: 200ms upload heartbeats, 250ms web popup polling, immediate pause / resume / cancel sync
+- **Batch percentage**: the handheld HUD and top-screen hint compute upload percentage from the whole folder / batch total, while the lower-screen progress bar keeps showing the current file's progress
+
+- **On-device copy / move**: bottom-right progress popup (item N of M, current file, elapsed time, done / failure state)
+- **Name conflicts**: when the target already has the same name it asks — **Skip existing / Keep both (auto-rename) / Replace** (folders merge and same-name files are overwritten); `/cp` and `/mv` accept `mode=keep|replace|skip`
+
 ## 2.3 新增功能 / What's New in 2.3
 
 - **掌机双屏菜单**：RG DS / RG DS Plus 上屏显示服务状态、所有 IP 地址、扫码直达二维码、

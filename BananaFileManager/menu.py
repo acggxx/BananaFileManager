@@ -440,11 +440,13 @@ def start_server_direct():
 
 # ---- 跟本机服务的 HUD 接口（127.0.0.1:8080，免登录） ----
 def fetch_hud():
+    """服务端 HUD 状态 dict；超时 / 服务忙 / 解析失败返回 None（调用方保留上一帧，别闪回时钟）。"""
     try:
-        with _HTTP.open(HUD_URL + "/api/hud/status", timeout=0.3) as r:
-            return json.loads(r.read().decode("utf-8", "replace"))
+        with _HTTP.open(HUD_URL + "/api/hud/status", timeout=0.6) as r:
+            j = json.loads(r.read().decode("utf-8", "replace"))
+            return j if isinstance(j, dict) else None
     except Exception:
-        return {}
+        return None
 
 
 def post_hud_cmd(act):
@@ -607,6 +609,10 @@ def main():
     toast_text = ""
     toast_until = 0.0
     hud = {}
+    hud_active = None            # 最近一次真实传输状态（文件间隙 / 轮询偶发失败时续显，避免闪回时钟）
+    hud_active_ts = 0.0
+    hud_hold_until = 0.0         # 用户点了取消后不再续显旧进度
+    HUD_HOLD = 2.0
     done_key = None
     addrs_cache = []
     addrs_ts = 0.0
@@ -662,14 +668,17 @@ def main():
         log("awake on pidfile=%r" % (_read_pidfile(),))
 
     def refresh_hud(now):
-        nonlocal hud, done_key
-        if not state_on:
-            hud = {}
-            done_key = None
-            return
+        nonlocal hud, done_key, hud_active, hud_active_ts, hud_hold_until
         h = fetch_hud()
-        hud = h if isinstance(h, dict) else {}
+        if h is None:
+            return False             # 服务忙 / 超时：保留上一帧，绝不把传输卡片闪成时钟
+        hud = h
         hs = hud.get("state", "idle")
+        if hs in ("run", "paused"):
+            hud_active = dict(hud)
+            hud_active_ts = now
+            if now < hud_hold_until:  # 新的传输已经开始，取消后的抑制失效
+                hud_hold_until = 0.0
         if awake_on and hs == "run":
             note_activity(now)       # 传输中算有操作，跟网页分片进度续期一致
         done = hud.get("done")
@@ -680,11 +689,30 @@ def main():
                 note_activity(now)
         else:
             done_key = None
+        return True
+
+    def hud_view(now):
+        """下屏该画什么：("xfer", 状态) / ("done", 完成信息) / ("clock", None)。
+        文件间隙或服务端短暂空闲时保留最近的传输卡片一小会儿，避免闪回时钟；
+        真正的完成提示（done）永远优先。"""
+        h = hud if isinstance(hud, dict) else {}
+        hs = h.get("state", "idle")
+        if hs in ("run", "paused"):
+            return "xfer", h
+        done = h.get("done")
+        if done and done.get("age", 99) < 5.0:
+            return "done", done
+        if (hud_active is not None and now >= hud_hold_until
+                and now - hud_active_ts <= HUD_HOLD):
+            return "xfer", hud_active
+        return "clock", None
 
     def perform_hud(act):
-        nonlocal cancel_arm_until
-        local_now = isinstance(hud, dict) and hud.get("kind") == "local"
-        local_move = isinstance(hud, dict) and hud.get("op") == "move"
+        nonlocal cancel_arm_until, hud_active, hud_hold_until
+        _vm, _vh = hud_view(time.time())
+        _h = _vh if _vm == "xfer" else (hud if isinstance(hud, dict) else {})
+        local_now = _h.get("kind") == "local"
+        local_move = _h.get("op") == "move"
         res = post_hud_cmd(act)
         if not res or not res.get("ok"):
             reason = (res or {}).get("reason", "")
@@ -701,6 +729,9 @@ def main():
                 msg = T("操作没有生效，请查看 menu.log", "That did not take effect, see menu.log")
             set_toast(msg, 4.0)
         else:
+            if act == "cancel":
+                hud_hold_until = time.time() + 60.0
+                hud_active = None
             if local_now:
                 what = T("移动", "move") if local_move else T("复制", "copy")
                 if act == "pause":
@@ -907,7 +938,8 @@ def main():
             text(fmed, T("未检测到局域网连接", "No network detected"), 68, 206, P["RED"])
 
         # 提示行：有传输时显示进度摘要（单屏掌机也能看到）
-        hd = hud if hud.get("state") in ("run", "paused") else None
+        _vm, _vh = hud_view(now)
+        hd = _vh if _vm == "xfer" else None
         if hd:
             nm = fit(fsmall, hd.get("name", ""), 186)
             if hd.get("kind") == "local":
@@ -1056,12 +1088,11 @@ def main():
         P = PAL
         _bg(rect, box)
         _head(rect, box, text, T("传输监控 HUD", "Transfer HUD"))
-        hs = hud.get("state", "idle") if isinstance(hud, dict) else "idle"
-        done = hud.get("done") if isinstance(hud, dict) else None
-        if hs in ("run", "paused"):
-            _xfer_card(rect, box, text, fit, tw, hud, now)
-        elif done and done.get("age", 99) < 5.0:
-            _done_card(rect, box, text, fit, tw, done)
+        vm, vh = hud_view(now)
+        if vm == "xfer":
+            _xfer_card(rect, box, text, fit, tw, vh, now)
+        elif vm == "done":
+            _done_card(rect, box, text, fit, tw, vh)
         else:
             _clock_card(rect, box, text, fit, tw, now)
         _chips(rect, box, text, now)
@@ -1087,7 +1118,7 @@ def main():
 
     # ---- 操作 ----
     def toggle_service():
-        nonlocal state_on
+        nonlocal state_on, hud, hud_active, hud_active_ts, done_key
         on = running()
         set_toast(T("正在", "Working: ") + (T("停止", "stopping") if on else T("启动", "starting"))
                   + T(" 服务…", " service..."), 20.0)
@@ -1099,6 +1130,11 @@ def main():
             set_toast(T("操作没生效，请查看 menu.log", "That did nothing, see menu.log"), 3.5)
         else:
             set_toast(T("服务已", "Service ") + (T("启动", "started") if now_on else T("停止", "stopped")), 3.0)
+            if not now_on:
+                hud = {}
+                hud_active = None
+                hud_active_ts = 0.0
+                done_key = None
             if awake_on:
                 if now_on:
                     ensure_awake_file()
@@ -1116,8 +1152,9 @@ def main():
             return
         note_activity(now)
         if dual and wid == bottom_wid:
-            hs = hud.get("state", "idle") if isinstance(hud, dict) else "idle"
-            if hs in ("run", "paused") and 282 <= ly <= 340:
+            vm, vh = hud_view(now)
+            hs = vh.get("state", "idle") if vm == "xfer" else "idle"
+            if vm == "xfer" and hs in ("run", "paused") and 282 <= ly <= 340:
                 if 44 <= lx <= 312:
                     if hs == "paused":
                         perform_hud("resume")
@@ -1201,13 +1238,21 @@ def main():
                     handle_tap(event.button.windowID, lx, ly, now)
 
             # 每 0.35 秒：查服务、拉 HUD、维护防休眠倒计时、刷新地址
-            if now - last_poll >= 0.35:
+            if now - last_poll >= 0.25:
                 last_poll = now
+                prev_on = state_on
                 state_on = running()
                 if state_on:
                     refresh_hud(now)
+                elif refresh_hud(now):
+                    state_on = True          # 端口探测偶发超时，HUD 接口能通说明服务还在
+                elif prev_on and hud_active is not None and now - hud_active_ts < 1.0:
+                    state_on = True          # 传输刚还在、两种探测都落空：再等一轮，别闪回时钟
                 else:
                     hud = {}
+                    hud_active = None
+                    hud_active_ts = 0.0
+                    done_key = None
                 if now - addrs_ts > 5.0:
                     addrs_ts = now
                     addrs_cache = ips()
@@ -1226,11 +1271,12 @@ def main():
             # 只在画面内容变化时重画（时钟每秒、进度每 0.35 秒），外加 1 秒兜底
             hs = hud.get("state", "idle") if isinstance(hud, dict) else "idle"
             dn = hud.get("done") if isinstance(hud, dict) else None
+            vm, _vh = hud_view(now)
             sig = (
                 time.strftime("%H:%M:%S", time.localtime(now)),
                 state_on, awake_on,
                 int(awake_last + AW_IDLE - now) if awake_on else -1,
-                modal, hs,
+                modal, hs, vm,
                 (int(round(float(hud.get("pct", 0)))), int(hud.get("have", 0)),
                  int(float(hud.get("speed", 0)) // 65536), hud.get("name", ""),
                  bool(hud.get("browser")), hud.get("runs", 0),

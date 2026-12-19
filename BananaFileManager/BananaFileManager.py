@@ -84,6 +84,12 @@ XFER_POLL = {"ts": 0.0}      # 浏览器最近一次 /upctl 轮询时间（判�
 XFER_DONE = {"t": 0.0}       # 最近一次传完（HUD 用来闪一下「传输完成」）
 HUD_CTL = {"id": 0, "act": "", "ts": 0.0, "ack": 0}
 HUD_CTL_TTL = 6.0
+# 浏览器上传队列的 /upctl 心跳：文件夹 / 多文件上传时每个文件收尾会清掉 XFER 会话，
+# 文件间隙（建目录 / 重名弹窗 / 准备下一文件）心跳仍为 run 或 paused，HUD 据此继续
+# 显示传输卡片而不是闪回时钟。
+UP_BEAT = {"ts": 0.0, "state": ""}      # state: "" / "run" / "paused"
+UP_LAST = {"name": "", "dir": "", "size": 0, "have": 0, "speed": 0.0}
+UP_GRACE = 5.0
 
 
 class UploadCanceled(Exception):
@@ -155,9 +161,15 @@ def _xfer_drop(s):
 def _xfer_finish(dest):
     """单个文件收尾（重命名 .part）：只清理进度会话，不再弹 HUD「传输完成」。
     文件夹 / 多文件上传时每个文件都会走这里；由前端在整个上传队列全部成功传完后
-    调 /upfinished 统一闪一次完成。"""
+    调 /upfinished 统一闪一次完成。顺手记下刚传完的文件，供文件间隙 HUD 续显。"""
+    now = time.time()
     with XFER_LOCK:
-        XFER.pop(dest, None)
+        s = XFER.pop(dest, None)
+        if s:
+            UP_LAST.update({"name": s.get("name", ""), "dir": s.get("dir", ""),
+                            "size": int(s.get("size", 0) or 0),
+                            "have": int(s.get("have", s.get("size", 0)) or 0),
+                            "speed": round(_xfer_speed(s, now), 1)})
 
 
 # ---------- 机内复制 / 移动的实时进度（网页浮窗 + 掌机下屏 HUD 共用） ----------
@@ -338,11 +350,19 @@ def hud_status():
                "runs": len(runs), "paused": len(paused),
                "browser": now - XFER_POLL["ts"] < 4.0, "done": done}
         loc = _local_status(now)
+        beat = (UP_BEAT.get("state") in ("run", "paused")
+                and now - float(UP_BEAT.get("ts", 0.0)) < UP_GRACE)
         # 正在跑的机内复制 / 移动优先于暂停的上传会话显示；上传确实在传时仍显示上传
         if loc and not runs:
             out.update(loc)
         elif pick:
             s, stt, spd = pick
+            if beat:
+                # 浏览器心跳是当前真实状态：暂停 / 继续后立刻反映到 HUD，
+                # 不被 _xfer_state 的 2 秒缓冲拖慢
+                stt = UP_BEAT["state"]
+                if stt != "run":
+                    spd = 0.0
             size = max(1, int(s.get("size", 0)))
             have = max(0, min(int(s.get("have", 0)), size))
             out.update({"state": stt, "name": s.get("name", ""), "dir": s.get("dir", ""),
@@ -350,6 +370,20 @@ def hud_status():
                         "speed": round(spd, 1), "kind": "upload",
                         "eta": round((size - have) / spd, 1)
                         if spd > 1 and have < size else None})
+        elif beat:
+            # 文件间隙：XFER 里暂时没有在传会话，但浏览器心跳说明整个文件夹任务还在跑
+            bstate = UP_BEAT["state"]
+            size = max(1, int(UP_LAST.get("size", 0) or 1))
+            have = max(0, min(int(UP_LAST.get("have", 0) or 0), size))
+            out.update({"state": bstate, "kind": "upload",
+                        "name": UP_LAST.get("name", ""), "dir": UP_LAST.get("dir", ""),
+                        "size": size, "have": have,
+                        "pct": round(have * 100.0 / size, 1),
+                        "speed": round(float(UP_LAST.get("speed", 0.0) or 0.0), 1),
+                        "eta": None,
+                        "runs": 1 if bstate == "run" else 0,
+                        "paused": 1 if bstate == "paused" else 0,
+                        "browser": True})
         return out
 
 
@@ -360,7 +394,12 @@ def hud_control(act):
         if act not in ("pause", "resume", "cancel"):
             return {"ok": False, "reason": "bad"}
         states = {d: _xfer_state(s, now) for d, s in XFER.items()}
-        upload_running = any(v == "run" for v in states.values())
+        beat_state = ""
+        if (UP_BEAT.get("state") in ("run", "paused")
+                and now - float(UP_BEAT.get("ts", 0.0)) < UP_GRACE):
+            beat_state = UP_BEAT["state"]
+        upload_running = any(v == "run" for v in states.values()) or beat_state == "run"
+        upload_paused = any(v == "paused" for v in states.values()) or beat_state == "paused"
         loc = LOCAL_JOB if (LOCAL_JOB and LOCAL_JOB.get("active")) else None
         if loc and not upload_running:
             if act == "pause":
@@ -383,7 +422,7 @@ def hud_control(act):
             loc["updated"] = now
             LOCAL_COND.notify_all()
             return {"ok": True, "queued": True}
-        if not XFER:
+        if not XFER and not beat_state:
             return {"ok": False, "reason": "idle"}
         if act == "cancel":
             # 没在传（暂停/断线）的直接把 .part 清掉，不等浏览器
@@ -392,6 +431,8 @@ def hud_control(act):
                 if s.get("inflight", 0) <= 0:
                     _xfer_drop(s)
                     XFER.pop(dest, None)
+            UP_BEAT["ts"] = 0.0
+            UP_BEAT["state"] = ""
             if now - XFER_POLL["ts"] <= 4.0:
                 # 浏览器还在线：只下发取消命令，让它自己中止 XHR、清队列、删断点；
                 # 服务端不去掐断在途分片，免得浏览器只看到「网络错误」而继续重试。
@@ -406,14 +447,18 @@ def hud_control(act):
             _hud_ctl_set("cancel")
             return {"ok": True, "queued": True}
         if act == "resume":
-            if not any(v == "paused" for v in states.values()):
+            if not upload_paused:
                 return {"ok": False, "reason": "running"}
             if now - XFER_POLL["ts"] > 4.0:
                 return {"ok": False, "reason": "no_browser"}
+            UP_BEAT["state"] = "run"          # 立刻反映到 HUD（浏览器下一拍就会继续）
+            UP_BEAT["ts"] = now
             _hud_ctl_set("resume")
             return {"ok": True, "queued": True}
-        if not any(v == "run" for v in states.values()):
+        if not upload_running:
             return {"ok": False, "reason": "paused"}
+        UP_BEAT["state"] = "paused"           # 立刻反映到 HUD（浏览器下一拍就会暂停）
+        UP_BEAT["ts"] = now
         _hud_ctl_set("pause")
         return {"ok": True, "queued": True}
 
@@ -2043,7 +2088,7 @@ function uploadRom(inp){
  enqueue(fs.map(f=>{
   let ext=(f.name.split(".").pop()||"").toLowerCase();
   return {f:f,sub:ROM_MAP[ext]||"roms"};
- }),{path:""});
+ }),{path:"",folder:""});
 }
 function upload(inp){
  let fs=[...inp.files];if(!fs.length)return;inp.value='';
@@ -2279,7 +2324,7 @@ function opAttach(){
   OE.box.classList.remove('done','err');OE.box.style.display='block';
   opUpdate(j);
   if(OP_POLL)clearInterval(OP_POLL);
-  OP_POLL=setInterval(opPoll,450);
+  OP_POLL=setInterval(opPoll,250);
  }).catch(function(){});
 }
 let PCFUN=null;
@@ -2323,7 +2368,7 @@ function pasteClip(){
   OP_MV=mv;OP_ARM=0;OP_PAUSED=false;
   opShow(mv,total);
   if(OP_POLL)clearInterval(OP_POLL);
-  OP_POLL=setInterval(opPoll,450);
+  OP_POLL=setInterval(opPoll,250);
   if(total===1)st('正在'+(mv?'移动':'复制')+'：'+nm+' …（可切目录浏览，进度弹窗会保留；刷新后可自动接上）');
   function step(){
    if(i>=total){
@@ -2613,11 +2658,16 @@ function queueNote(){
  return s}
 function mkTask(list,opt){
  let t={id:opt.id||('t'+(SEQ++)),ts:Date.now(),root:opt.root||R,path:(opt.path!=null)?opt.path:P,
-        files:[],total:0,state:'wait',fail:[],skip:0,policy:null,label:''};
+        files:[],total:0,state:'wait',fail:[],skip:0,policy:null,label:'',folder:''};
+ let roots={};
  list.forEach(function(it){
   let size=it.f.size,got=Math.min(it.got||0,size);
   t.files.push({f:it.f,sub:it.sub||'',name:it.f.name,size:size,got:got,final:it.final||''});
-  t.total+=size});
+  t.total+=size;
+  let a=String(it.sub||'').split('/').filter(Boolean);
+  if(a.length)roots[a[0]]=1});
+ /* 文件夹上传：所有文件都在同一个顶层文件夹下，完成时显示这个文件夹名 */
+ t.folder=(opt.folder!=null)?String(opt.folder):(Object.keys(roots).length===1?Object.keys(roots)[0]:'');
  t.label=opt.label||taskLabel(t);
  return t}
 function enqueue(list,opt){
@@ -2656,7 +2706,7 @@ function pump(){
   if(!Q.some(function(x){return x.state!=='done'}))finishAll();
   return}
  RUN=t;t.state='run';UPLOADING=true;
- if(!SUM)SUM={tasks:0,files:0,bytes:0,fail:0,skip:0,cancel:0,last:''};
+ if(!SUM)SUM={tasks:0,files:0,bytes:0,fail:0,skip:0,cancel:0,last:'',name:'',multi:0};
  UB.style.display='block';UB.classList.remove('done');
  renderQ();renderActs();
  upUI({title:'上传中 0/'+t.files.length,pct:t.total?taskBytes(t)/t.total*100:0,
@@ -2670,9 +2720,12 @@ function finishAll(){
  if(!SUM||!SUM.tasks){UB.style.display='none';SUM=null;renderActs();return}
  let s=SUM;SUM=null;
  if(s.cancel){UB.style.display='none';renderActs();return}
- if(!s.fail){try{fetch('/upfinished?root='+encodeURIComponent(R)+'&n='+encodeURIComponent(s.last||'')+'&s='+Math.round(s.bytes||0),{keepalive:true}).catch(function(){})}catch(e){}}
+ let dn=s.name||s.last||'';
+ if(s.multi&&s.tasks>1)dn=dn+' 等 '+s.tasks+' 项';
+ if(!s.fail){try{fetch('/upfinished?root='+encodeURIComponent(R)+'&n='+encodeURIComponent(dn)+'&s='+Math.round(s.bytes||0),{keepalive:true}).catch(function(){})}catch(e){}}
+ else{try{fetch('/upfinished?ok=0&c=1',{keepalive:true}).catch(function(){})}catch(e){}}
  UB.classList.add('done');renderActs();
- upUI({title:'全部完成',pct:100,fn:s.fail?(s.fail+' 个文件失败'):'',dir:'',
+ upUI({title:'全部完成',pct:100,fn:s.fail?(s.fail+' 个文件失败'):dn,dir:'',
       size:fmt(s.bytes)+' / '+fmt(s.bytes),spd:'',eta:'',
       cnt:s.tasks+' 个任务 · '+s.files+' 个文件'
         +(s.skip?(' · 跳过 '+s.skip):'')+(s.fail?(' · 失败 '+s.fail):'')});
@@ -2683,7 +2736,9 @@ function pauseUpload(){
  let t=RUN;t.state='pause';HELD=true;
  if(CURX){try{CURX.abort()}catch(e){}}
  renderActs();
- upUI({title:'正在暂停…',cnt:''})}
+ upUI({title:'正在暂停…',cnt:''});
+ try{hudPoll()}catch(e){}   /* 立刻把「已暂停」告诉服务端 / HUD，不等下一次轮询 */
+}
 function resumeAll(){
  let n=0,lost=0;
  Q.forEach(function(t){
@@ -2694,7 +2749,9 @@ function resumeAll(){
  if(!n){
   if(lost)st('任务的源文件已经不在内存里了（页面刷新过），点「继续传输」重新选文件');
   return}
- pump()}
+ pump();
+ try{hudPoll()}catch(e){}   /* 立刻把「已继续」告诉服务端 / HUD */
+}
 function cancelAll(){
  if(!ARM){
   ARM=1;UE.cancel.textContent='确认取消？';UE.cancel.classList.add('arm');
@@ -2708,6 +2765,7 @@ function doCancelAll(){
  ls.forEach(function(t){t.state='done'});
  storeSave();renderQ();renderActs();
  UB.style.display='none';UB.classList.remove('done');
+ try{fetch('/upfinished?ok=0&c=1',{keepalive:true}).catch(function(){})}catch(e){}
  st('已取消上传，正在清理断点缓存…');
  /* 等中断的那一片落地，再把 .part 删干净，免得留下没主的断点 */
  setTimeout(function(){
@@ -2864,7 +2922,9 @@ function runTask(t){
    return}
   if(t.state!=='run')return;            /* 被取消：交给 pump 收拾 */
   t.state='done';
-  if(SUM){SUM.tasks++;SUM.files+=t.files.length;SUM.bytes+=t.total}
+  if(SUM){SUM.tasks++;SUM.files+=t.files.length;SUM.bytes+=t.total;
+   let nm=t.folder||t.label||'';
+   if(nm){if(!SUM.name)SUM.name=nm;else if(SUM.name!==nm)SUM.multi=1}}
  })()}
 
 function cp(e){let t=e.textContent;if(navigator.clipboard)navigator.clipboard.writeText(t);
@@ -2875,7 +2935,9 @@ function st(t){document.getElementById('st').textContent=t}
 /* ---------- handheld HUD remote control: pause / resume / cancel (touch on the lower screen) ---------- */
 let HUDCTL=0;
 function hudPoll(){
- fetch('/upctl?root='+encodeURIComponent(R)+'&p='+encodeURIComponent(P)+'&ack='+HUDCTL)
+ let uph=(RUN&&RUN.state==='run')?'run':(Q.some(function(t){return t.state==='pause'})?'paused':'');
+ let uu='/upctl?root='+encodeURIComponent(R)+'&p='+encodeURIComponent(P)+'&ack='+HUDCTL+(uph?'&up='+uph:'');
+ fetch(uu)
   .then(function(r){return r.json()}).then(function(j){
    if(!j||!j.ok||!j.cmd||!j.id||j.id<=HUDCTL)return;
    HUDCTL=j.id;
@@ -2890,7 +2952,12 @@ function hudPoll(){
    fetch('/upctl?root='+encodeURIComponent(R)+'&p='+encodeURIComponent(P)+'&ack='+HUDCTL).catch(function(){});
   }).catch(function(){});
 }
-setInterval(function(){if(RUN||Q.length||PEND.length)hudPoll()},800);
+let HUDNP=0;
+setInterval(function(){
+ if(!(RUN||Q.length||PEND.length))return;
+ if(!(RUN||Q.length)&&(HUDNP++%4))return;   /* 只有待续提示时 800ms 轮询一次 */
+ hudPoll();
+},200);
 function del_(p){if(!confirm('确定删除 '+decodeURIComponent(p)+' ?'))return;
  fetch('/del?root='+encodeURIComponent(R)+'&p='+encodeURIComponent(p)).then(r=>r.json())
   .then(j=>{st(j.ok?'已删除':j.error);if(j.ok)setTimeout(refresh,300)})}
@@ -3701,7 +3768,7 @@ function uploadRom(inp){
  enqueue(fs.map(f=>{
   let ext=(f.name.split(".").pop()||"").toLowerCase();
   return {f:f,sub:ROM_MAP[ext]||"roms"};
- }),{path:""});
+ }),{path:"",folder:""});
 }
 function upload(inp){
  let fs=[...inp.files];if(!fs.length)return;inp.value='';
@@ -3937,7 +4004,7 @@ function opAttach(){
   OE.box.classList.remove('done','err');OE.box.style.display='block';
   opUpdate(j);
   if(OP_POLL)clearInterval(OP_POLL);
-  OP_POLL=setInterval(opPoll,450);
+  OP_POLL=setInterval(opPoll,250);
  }).catch(function(){});
 }
 let PCFUN=null;
@@ -3981,7 +4048,7 @@ function pasteClip(){
   OP_MV=mv;OP_ARM=0;OP_PAUSED=false;
   opShow(mv,total);
   if(OP_POLL)clearInterval(OP_POLL);
-  OP_POLL=setInterval(opPoll,450);
+  OP_POLL=setInterval(opPoll,250);
   if(total===1)st('Working: '+(mv?'move':'copy')+': '+nm+' … (you can browse other folders; the popup stays and re-attaches after reload)');
   function step(){
    if(i>=total){
@@ -4271,11 +4338,16 @@ function queueNote(){
  return s}
 function mkTask(list,opt){
  let t={id:opt.id||('t'+(SEQ++)),ts:Date.now(),root:opt.root||R,path:(opt.path!=null)?opt.path:P,
-        files:[],total:0,state:'wait',fail:[],skip:0,policy:null,label:''};
+        files:[],total:0,state:'wait',fail:[],skip:0,policy:null,label:'',folder:''};
+ let roots={};
  list.forEach(function(it){
   let size=it.f.size,got=Math.min(it.got||0,size);
   t.files.push({f:it.f,sub:it.sub||'',name:it.f.name,size:size,got:got,final:it.final||''});
-  t.total+=size});
+  t.total+=size;
+  let a=String(it.sub||'').split('/').filter(Boolean);
+  if(a.length)roots[a[0]]=1});
+ /* 文件夹上传：所有文件都在同一个顶层文件夹下，完成时显示这个文件夹名 */
+ t.folder=(opt.folder!=null)?String(opt.folder):(Object.keys(roots).length===1?Object.keys(roots)[0]:'');
  t.label=opt.label||taskLabel(t);
  return t}
 function enqueue(list,opt){
@@ -4314,7 +4386,7 @@ function pump(){
   if(!Q.some(function(x){return x.state!=='done'}))finishAll();
   return}
  RUN=t;t.state='run';UPLOADING=true;
- if(!SUM)SUM={tasks:0,files:0,bytes:0,fail:0,skip:0,cancel:0,last:''};
+ if(!SUM)SUM={tasks:0,files:0,bytes:0,fail:0,skip:0,cancel:0,last:'',name:'',multi:0};
  UB.style.display='block';UB.classList.remove('done');
  renderQ();renderActs();
  upUI({title:'Uploading 0/'+t.files.length,pct:t.total?taskBytes(t)/t.total*100:0,
@@ -4328,9 +4400,12 @@ function finishAll(){
  if(!SUM||!SUM.tasks){UB.style.display='none';SUM=null;renderActs();return}
  let s=SUM;SUM=null;
  if(s.cancel){UB.style.display='none';renderActs();return}
- if(!s.fail){try{fetch('/upfinished?root='+encodeURIComponent(R)+'&n='+encodeURIComponent(s.last||'')+'&s='+Math.round(s.bytes||0),{keepalive:true}).catch(function(){})}catch(e){}}
+ let dn=s.name||s.last||'';
+ if(s.multi&&s.tasks>1)dn=dn+' +'+(s.tasks-1)+' more';
+ if(!s.fail){try{fetch('/upfinished?root='+encodeURIComponent(R)+'&n='+encodeURIComponent(dn)+'&s='+Math.round(s.bytes||0),{keepalive:true}).catch(function(){})}catch(e){}}
+ else{try{fetch('/upfinished?ok=0&c=1',{keepalive:true}).catch(function(){})}catch(e){}}
  UB.classList.add('done');renderActs();
- upUI({title:'All done',pct:100,fn:s.fail?(s.fail+' file(s) failed'):'',dir:'',
+ upUI({title:'All done',pct:100,fn:s.fail?(s.fail+' file(s) failed'):dn,dir:'',
       size:fmt(s.bytes)+' / '+fmt(s.bytes),spd:'',eta:'',
       cnt:s.tasks+' tasks · '+s.files+' files'
         +(s.skip?(' · skipped '+s.skip):'')+(s.fail?(' · failed '+s.fail):'')});
@@ -4341,7 +4416,9 @@ function pauseUpload(){
  let t=RUN;t.state='pause';HELD=true;
  if(CURX){try{CURX.abort()}catch(e){}}
  renderActs();
- upUI({title:'Pausing…',cnt:''})}
+ upUI({title:'Pausing…',cnt:''});
+ try{hudPoll()}catch(e){}   /* tell the server / HUD about the pause right away */
+}
 function resumeAll(){
  let n=0,lost=0;
  Q.forEach(function(t){
@@ -4352,7 +4429,9 @@ function resumeAll(){
  if(!n){
   if(lost)st('The source files of this task are gone (the page reloaded) - click Resume transfer to pick them again');
   return}
- pump()}
+ pump();
+ try{hudPoll()}catch(e){}   /* tell the server / HUD we are running again right away */
+}
 function cancelAll(){
  if(!ARM){
   ARM=1;UE.cancel.textContent='Cancel upload?';UE.cancel.classList.add('arm');
@@ -4366,6 +4445,7 @@ function doCancelAll(){
  ls.forEach(function(t){t.state='done'});
  storeSave();renderQ();renderActs();
  UB.style.display='none';UB.classList.remove('done');
+ try{fetch('/upfinished?ok=0&c=1',{keepalive:true}).catch(function(){})}catch(e){}
  st('Upload cancelled, clearing the resume cache…');
  /* let the in-flight chunk land, then delete the .part so no orphan offset is left */
  setTimeout(function(){
@@ -4523,7 +4603,9 @@ function runTask(t){
    return}
   if(t.state!=='run')return;            /* cancelled: pump cleans up */
   t.state='done';
-  if(SUM){SUM.tasks++;SUM.files+=t.files.length;SUM.bytes+=t.total}
+  if(SUM){SUM.tasks++;SUM.files+=t.files.length;SUM.bytes+=t.total;
+   let nm=t.folder||t.label||'';
+   if(nm){if(!SUM.name)SUM.name=nm;else if(SUM.name!==nm)SUM.multi=1}}
  })()}
 
 function cp(e){let t=e.textContent;if(navigator.clipboard)navigator.clipboard.writeText(t);
@@ -4534,7 +4616,9 @@ function st(t){document.getElementById('st').textContent=t}
 /* ---------- handheld HUD remote control: pause / resume / cancel (touch on the lower screen) ---------- */
 let HUDCTL=0;
 function hudPoll(){
- fetch('/upctl?root='+encodeURIComponent(R)+'&p='+encodeURIComponent(P)+'&ack='+HUDCTL)
+ let uph=(RUN&&RUN.state==='run')?'run':(Q.some(function(t){return t.state==='pause'})?'paused':'');
+ let uu='/upctl?root='+encodeURIComponent(R)+'&p='+encodeURIComponent(P)+'&ack='+HUDCTL+(uph?'&up='+uph:'');
+ fetch(uu)
   .then(function(r){return r.json()}).then(function(j){
    if(!j||!j.ok||!j.cmd||!j.id||j.id<=HUDCTL)return;
    HUDCTL=j.id;
@@ -4549,7 +4633,12 @@ function hudPoll(){
    fetch('/upctl?root='+encodeURIComponent(R)+'&p='+encodeURIComponent(P)+'&ack='+HUDCTL).catch(function(){});
   }).catch(function(){});
 }
-setInterval(function(){if(RUN||Q.length||PEND.length)hudPoll()},800);
+let HUDNP=0;
+setInterval(function(){
+ if(!(RUN||Q.length||PEND.length))return;
+ if(!(RUN||Q.length)&&(HUDNP++%4))return;   /* 只有待续提示时 800ms 轮询一次 */
+ hudPoll();
+},200);
 function del_(p){if(!confirm('Delete '+decodeURIComponent(p)+' ?'))return;
  fetch('/del?root='+encodeURIComponent(R)+'&p='+encodeURIComponent(p)).then(r=>r.json())
   .then(j=>{st(j.ok?'Deleted':j.error);if(j.ok)setTimeout(refresh,300)})}
@@ -4891,6 +4980,13 @@ def backup_ui_html():
                       "Restore the %d selected item(s) onto %s? Files with the same name will be overwritten. Continue?"),
         "uploading": T("正在上传备份…", "Uploading backup…"),
         "extracting": T("上传完成，正在解压导入…", "Uploaded; extracting…"),
+        "modeSel": T("选择导入", "Choose what to restore"),
+        "modeSelH": T("先读取压缩包目录，可勾选要恢复的分组 / 条目", "Read the zip first, then tick the groups / items to restore"),
+        "modeAll": T("全部导入", "Restore everything"),
+        "modeAllH": T("不读取压缩包，直接上传并恢复备份里的全部内容", "Do not read the zip; just upload and restore everything"),
+        "allSum": T("全部内容（不读取压缩包）", "Everything (zip not read)"),
+        "allReady": T("已选「全部导入」：不会读取压缩包，点「开始导入」直接上传并恢复全部内容",
+                      "Restore everything is selected: the zip will not be read; click Start restore to upload and restore it all"),
         "done": T("导入完成：%d 个文件（%s）", "Restore complete: %d files (%s)"),
         "skipped": T("，跳过 %d 项", ", skipped %d"),
         "from": T("备份时间 %s", "backup from %s"),
@@ -4944,6 +5040,13 @@ def backup_ui_html():
 #bkbox .bkgh{display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:13px;cursor:pointer}
 #bkbox .bkhint{font-size:12px;color:#6b7a89}
 #bkbox .bkh2{margin:2px 0 8px;line-height:1.55}
+#bkbox .bkmodes{display:flex;gap:8px;flex-wrap:wrap;margin:4px 0 8px}
+#bkbox .bkmode{flex:1 1 210px;display:flex;align-items:flex-start;gap:7px;border:1px solid #ccd2da;border-radius:8px;padding:7px 9px;font-size:13px;color:#33475b;cursor:pointer;background:#f7fafc;line-height:1.35}
+#bkbox .bkmode input{margin-top:2px;flex:none}
+#bkbox .bkmode span{min-width:0}
+#bkbox .bkmode b{display:block;font-weight:700}
+#bkbox .bkmode .bkhint{display:block;font-weight:400;margin-top:2px;line-height:1.4}
+#bkbox .bkmode.on{border-color:#3a7bd5;background:#e8f1fd}
 #bkbox .bkiw{display:flex;flex-wrap:wrap;gap:5px 10px;padding:5px 0 0 20px}
 #bkbox .bki{display:inline-flex;align-items:center;gap:5px;font-size:12.5px;color:#33475b;cursor:pointer;background:#f1f5f9;border:1px solid #e2e8ef;border-radius:7px;padding:4px 8px}
 #bkbox .bki .bks{color:#7a8ea1;font-size:11.5px;white-space:nowrap}
@@ -4968,6 +5071,8 @@ html.dark #bkbox .bkrow select{background:#131a22;border-color:#2f3a47;color:#ea
 html.dark #bkbox .bklist{background:#141a21;border-color:#2c3642}
 html.dark #bkbox .bkg{border-bottom-color:#26303b}
 html.dark #bkbox .bki{background:#1e2731;border-color:#2f3a47}
+html.dark #bkbox .bkmode{background:#1e2731;border-color:#2f3a47;color:#c9d6e3}
+html.dark #bkbox .bkmode.on{border-color:#3a7bd5;background:#233246}
 html.dark #bkbox .bki .bks,html.dark #bkbox .bksum,html.dark #bkbox .bkhint{color:#8fa0b3}
 html.dark #bkbox input[type=file]{background:#131a22;border-color:#3a4a5c;color:#cfe0f2}
 html.dark #bkbox .bkprog{background:#26303b}
@@ -5002,6 +5107,10 @@ html.dark #bkbox .bkres.err{color:#ef8a80}
       <select id="imRoot"><option value="card1">__CARD1__</option><option value="card2">__CARD2__</option></select>
       <span id="imSum" class="bksum">__NONE__</span></div>
     <div class="bkhint bkh2">__IMPHINT__</div>
+    <div class="bkmodes" id="imModes">
+      <label class="bkmode on"><input type="radio" name="imMode" value="sel" checked onchange="imModeChange()"><span><b>__IMMSEL__</b><span class="bkhint">__IMMSELH__</span></span></label>
+      <label class="bkmode"><input type="radio" name="imMode" value="all" onchange="imModeChange()"><span><b>__IMMALL__</b><span class="bkhint">__IMMALLH__</span></span></label>
+    </div>
     <input type="file" id="imFile" accept=".zip,application/zip,application/x-zip-compressed" onchange="imPick()">
     <div id="imInfo" class="bkinfo"></div>
     <div id="imBarWrap" class="bkprog"><div id="imBar"></div></div>
@@ -5017,20 +5126,29 @@ html.dark #bkbox .bkres.err{color:#ef8a80}
                .replace("__SRC__", src).replace("__DST__", dst)
                .replace("__CARD1__", bkt["card1"]).replace("__CARD2__", bkt["card2"])
                .replace("__SCAN__", scan).replace("__NONE__", none)
-               .replace("__GO__", go).replace("__IMPHINT__", imp_hint).replace("__IMGO__", im_go))
+               .replace("__GO__", go).replace("__IMPHINT__", imp_hint).replace("__IMGO__", im_go)
+               .replace("__IMMSEL__", bkt["modeSel"]).replace("__IMMSELH__", bkt["modeSelH"])
+               .replace("__IMMALL__", bkt["modeAll"]).replace("__IMMALLH__", bkt["modeAllH"]))
     js = r"""<script>
 (function(){
 const BKT=__BKT__;
-let IMBUSY=false, IMPFILE=null, IMPREQ=0, IMSTATE=null;
+let IMBUSY=false, IMPFILE=null, IMPREQ=0, IMSTATE=null, IMMODE='sel';
 const BKC={};
 function $(id){return document.getElementById(id)}
 function bkEsc(s){return String(s).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]})}
 function bkFmt(n){if(n<1024)return n.toFixed(0)+' B';if(n<1048576)return (n/1024).toFixed(1)+' KB';if(n<1073741824)return (n/1048576).toFixed(1)+' MB';return (n/1073741824).toFixed(2)+' GB'}
 function bkSel(st){return st.sel}
+function imModeUI(){
+ document.querySelectorAll('#imModes .bkmode').forEach(function(l){
+  const r=l.querySelector('input');if(r)l.classList.toggle('on',r.checked)});
+ const el=document.querySelector('input[name="imMode"]:checked');
+ IMMODE=el?el.value:'sel';
+}
 window.bkOpen=function(tab){
  $('bkbox').classList.add('on');
  const r=(typeof R!=='undefined'&&R)?R:'card1';
  $('bkRoot').value=r; $('imRoot').value=r;
+ imModeUI();
  bkTab(tab||'exp'); bkLoadRoot();
 };
 window.bkClose=function(){$('bkbox').classList.remove('on')};
@@ -5311,6 +5429,10 @@ function imUploadInspect(f,onProg){
   xhr.send(f);
  });
 }
+window.imModeChange=function(){
+ imModeUI();
+ imPick();
+};
 window.imPick=function(){
  const f=$('imFile').files&&$('imFile').files[0];
  const my=++IMPREQ;
@@ -5321,6 +5443,12 @@ window.imPick=function(){
  $('imBarWrap').classList.remove('on'); $('imBar').style.width='0%';
  if(!f){$('imInfo').textContent=''; imMsg(''); $('imGo').disabled=false; return}
  $('imInfo').textContent=f.name+' \u00b7 '+bkFmt(f.size);
+ if(IMMODE==='all'){
+  /* 全部导入：不读取压缩包（不解析目录、不上传 inspect），选完直接可点开始 */
+  imMsg(''); imRes(BKT.allReady,false); $('imSum').textContent=BKT.allSum;
+  $('imGo').disabled=false;
+  return;
+ }
  $('imGo').disabled=true;
  imMsg(BKT.reading);
  zipPreviewLocal(f).then(function(j){
@@ -5346,6 +5474,37 @@ window.imPick=function(){
   });
  });
 };
+function imUploadRestore(f,root,onProg){
+ return new Promise(function(resolve,reject){
+  const xhr=new XMLHttpRequest();
+  xhr.open('POST','/api/restore?root='+encodeURIComponent(root));
+  xhr.setRequestHeader('Content-Type','application/zip');
+  if(onProg)xhr.upload.onprogress=function(e){
+   if(e.lengthComputable&&e.total>0)onProg(Math.min(100,Math.floor(e.loaded*100/e.total)));
+  };
+  xhr.onload=function(){
+   let j=null;try{j=JSON.parse(xhr.responseText)}catch(e){}
+   if(!j||!j.ok){reject({j:j,status:xhr.status});return}
+   resolve(j);
+  };
+  xhr.onerror=function(){reject({net:true,status:0})};
+  xhr.onabort=function(){reject({net:true,status:0})};
+  xhr.send(f);
+ });
+}
+function imFinish(j,root){
+ delete BKC[root];
+ $('imBarWrap').classList.remove('on');
+ let msg=BKT.done.replace('%d',j.files).replace('%s',bkFmt(j.bytes||0));
+ if(j.skipped)msg+=BKT.skipped.replace('%d',j.skipped);
+ if(j.manifest&&j.manifest.created)msg+=' \u00b7 '+BKT.from.replace('%s',j.manifest.created);
+ IMSTATE=null; IMPFILE=null; ++IMPREQ;
+ $('imFile').value=''; $('imList').style.display='none'; $('imList').innerHTML='';
+ $('imSum').textContent=BKT.none; $('imGo').disabled=true;
+ imMsg(''); imRes(msg,false);
+ try{if(typeof st==='function')st(msg)}catch(e){}
+ try{if(typeof navTo==='function')navTo(location.href,true)}catch(e){}
+}
 function imRestore(id,paths,root){
  imMsg(BKT.extracting);
  let u='/api/restore?root='+encodeURIComponent(root)+'&id='+encodeURIComponent(id);
@@ -5363,17 +5522,7 @@ function imRestore(id,paths,root){
     try{if(typeof st==='function')st(m)}catch(e){}
     return;
    }
-   delete BKC[root];
-   $('imBarWrap').classList.remove('on');
-   let msg=BKT.done.replace('%d',j.files).replace('%s',bkFmt(j.bytes||0));
-   if(j.skipped)msg+=BKT.skipped.replace('%d',j.skipped);
-   if(j.manifest&&j.manifest.created)msg+=' \u00b7 '+BKT.from.replace('%s',j.manifest.created);
-   IMSTATE=null; IMPFILE=null; ++IMPREQ;
-   $('imFile').value=''; $('imList').style.display='none'; $('imList').innerHTML='';
-   $('imSum').textContent=BKT.none; $('imGo').disabled=true;
-   imMsg(''); imRes(msg,false);
-   try{if(typeof st==='function')st(msg)}catch(e){}
-   try{if(typeof navTo==='function')navTo(location.href,true)}catch(e){}
+   imFinish(j,root);
   })
   .catch(function(){
    IMBUSY=false; $('imGo').disabled=false; $('imBarWrap').classList.remove('on');
@@ -5383,11 +5532,32 @@ function imRestore(id,paths,root){
 }
 window.imStart=function(){
  if(IMBUSY)return;
+ const root=$('imRoot').value;
+ const label=(root==='card2'?BKT.card2:BKT.card1);
+ if(IMMODE==='all'){
+  if(!IMPFILE){imMsg(BKT.noFile);return}
+  if(!window.confirm(BKT.confirm.replace('%s',label)))return;
+  const f=IMPFILE;
+  IMBUSY=true; $('imGo').disabled=true; $('imRes').textContent=''; $('imRes').className='bkres';
+  $('imBarWrap').classList.add('on'); $('imBar').style.width='0%';
+  imMsg(BKT.uploading+' 0%');
+  imUploadRestore(f,root,function(p){
+   $('imBar').style.width=p+'%';
+   imMsg(p>=100?BKT.extracting:BKT.uploading+' '+p+'%');
+  }).then(function(j){
+   IMBUSY=false; $('imBar').style.width='100%';
+   imFinish(j,root);
+  }).catch(function(e){
+   IMBUSY=false; $('imGo').disabled=false; $('imBarWrap').classList.remove('on');
+   const m=(e&&e.j&&e.j.error)||(e&&e.net?BKT.net:BKT.err+' HTTP '+((e&&e.status)||0));
+   imMsg(''); imRes(m,true);
+   try{if(typeof st==='function')st(m)}catch(x){}
+  });
+  return;
+ }
  if(!IMPFILE||!IMSTATE){imMsg(BKT.noFile);return}
  const paths=Array.from(IMSTATE.sel);
  if(!paths.length){imMsg(BKT.pickSome);return}
- const root=$('imRoot').value;
- const label=(root==='card2'?BKT.card2:BKT.card1);
  if(!window.confirm(BKT.confirm2.replace('%d',paths.length).replace('%s',label)))return;
  IMBUSY=true; $('imGo').disabled=true; $('imRes').textContent=''; $('imRes').className='bkres';
  $('imBarWrap').classList.add('on');
@@ -5412,6 +5582,7 @@ window.imStart=function(){
  $('imBar').style.width='100%';
  imRestore(IMSTATE.id,paths,root);
 };
+imModeUI();
 })();
 </script>"""
     return css + html_ui + js.replace("__BKT__", json.dumps(bkt, ensure_ascii=False))
@@ -5949,6 +6120,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             except OSError as e:
                 return self._json({"ok": False, "error": T("无法写入：%s", "cannot write: %s") % e}, 500)
             dest = os.path.join(p, name)
+            with XFER_LOCK:
+                UP_LAST.update({"name": name, "dir": rel or "",
+                                "size": int(size), "have": int(min(have, size)),
+                                "speed": 0.0})
             if have < size:
                 _xfer_new(root_key, rel, dest, size, have)
             else:
@@ -6046,16 +6221,28 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
         if u.path == "/upfinished":
             # 浏览器整个上传队列都成功传完后调一次，HUD 才闪「传输完成」；
-            # 文件夹 / 多文件上传中途单文件收尾不会再弹。
+            # 文件夹 / 多文件上传中途单文件收尾不会再弹。ok=0 表示失败 / 取消，只清心跳。
+            now = time.time()
             if (q.get("ok") or ["1"])[0] == "0":
+                with XFER_LOCK:
+                    UP_BEAT["ts"] = 0.0
+                    UP_BEAT["state"] = ""
+                    if (q.get("c") or ["0"])[0] == "1":
+                        # 网页取消 / 失败：立刻把上传会话从 HUD 摘掉（在途分片仍由请求线程收尾），
+                        # 下屏不用等 2 秒的 _xfer_state 缓冲才回到时钟。
+                        for dest in list(XFER):
+                            s0 = XFER.pop(dest, None)
+                            if s0 and s0.get("inflight", 0) <= 0:
+                                _xfer_drop(s0)
                 return self._json({"ok": True, "ignored": True})
             try:
                 total = max(0, int((q.get("s") or ["0"])[0]))
             except ValueError:
                 total = 0
             name = (q.get("n") or [""])[0][:200]
-            now = time.time()
             with XFER_LOCK:
+                UP_BEAT["ts"] = 0.0
+                UP_BEAT["state"] = ""
                 if XFER or (LOCAL_JOB and LOCAL_JOB.get("active")):
                     return self._json({"ok": False, "busy": True})
                 XFER_DONE.update({"t": now, "name": name, "size": total, "kind": "upload"})
@@ -6064,10 +6251,19 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if u.path == "/upctl":
             # 网页上传脚本每 0.8s 来取一次掌机 HUD 下的操作（暂停 / 继续 / 取消）
             ack = (q.get("ack") or [""])[0]
+            upv = (q.get("up") or [""])[0]
             now = time.time()
             cmd, cid = "", 0
             with XFER_LOCK:
                 XFER_POLL["ts"] = now
+                if upv in ("run", "paused"):
+                    if not (UP_BEAT["state"] in ("run", "paused")
+                            and now - float(UP_BEAT.get("ts", 0.0)) < UP_GRACE):
+                        # 新的一轮上传开始：先清掉上一次任务留下的文件名快照
+                        UP_LAST.update({"name": "", "dir": "", "size": 0,
+                                        "have": 0, "speed": 0.0})
+                    UP_BEAT["state"] = upv
+                    UP_BEAT["ts"] = now
                 if ack:
                     try:
                         if int(ack) >= HUD_CTL["id"]:

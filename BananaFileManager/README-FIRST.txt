@@ -24,7 +24,7 @@ BananaFileManager 2.5 —— 直接放根目录版（中英双语）
 2. 电脑 / 手机浏览器打开 http://掌机IP:8080/  （明文，最快，无证书提示）
    或 https://掌机IP:8443/  （首次要点「高级 -> 继续访问」）
 3. 不用账号密码。语言默认跟系统走，网页右上角 🌐 可随时切中英文。
-4. 菜单里 A 键 = 启动/停止服务，Y 键 = 开/关防休眠，B 键 = 退出。
+4. 每次打开菜单会自动开启服务；菜单里 A 键 = 启动/停止服务，Y 键 = 开/关防休眠，B 键 = 退出。
 
 English quick start
 -------------------
@@ -37,6 +37,7 @@ Open http://<handheld-ip>:8080/ on any phone or computer on the same Wi-Fi
 (plain HTTP, the fastest; https://...:8443/ also works — accept the self-signed
 certificate once). No login by default. The UI follows the system language;
 the 🌐 button in the page header switches Chinese / English at any time.
+The server is turned on automatically each time the menu opens.
 In the menu: A = start/stop the server, Y = sleep guard on/off, B = exit.
 
 2.5 新增：实机修复机内复制 / 移动体验（含切卡回到该卡上次目录）
@@ -58,6 +59,7 @@ In the menu: A = start/stop the server, Y = sleep guard on/off, B = exit.
   * 进度浮窗补全：速度带平均速度兜底（不再长期停在「正在计算速度…」），
     复制 / 移动文件夹时额外显示文件夹内文件计数，并实时显示当前正在传输的文件
     名（文件夹内显示为「文件夹/文件」）。
+  * 掌机端每次打开菜单都默认自动开启服务（服务没在跑会先拉起），A 键仍可手动启停。
   * 文件夹上传时目录与目标文件名按需建立 / 读取，重名询问不再等整棵树扫完，
     选完文件夹马上弹出。
   * 仅英文大小写不同视为同一个文件夹 / 文件（GBA 和 gba）：上传复用已有目录、

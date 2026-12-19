@@ -2,8 +2,8 @@
 """BananaFileManager 掌机交互菜单（SDL2/KMSDRM）。
 
 由 Ports/商店入口调用，此时 banana-ui 已让出 DRM master。
-单屏掌机：640×480 逻辑画布，显示状态、IP 与二维码；A 开/关服务，Y 开/关防休眠，
-B 退出；不再自动退出。
+单屏掌机：640×480 逻辑画布，显示状态、IP 与二维码；每次打开自动开启服务（没在跑
+就先拉起），A 仍可手动开/关服务，Y 开/关防休眠，B 退出；不再自动退出。
 RG DS / RG DS Plus（双屏）：自动从 KMS 读面板分辨率（640×480 或 1024×768），
 同一份 640×480 逻辑布局缩放到两块屏：
   上屏 = 状态 / 地址 / 二维码 / 操作卡片 / 右上角电量（充电、低电变色）；
@@ -24,7 +24,9 @@ bottom touch screen is a HUD — a clock while idle, live upload progress (name,
 percent, speed, ETA) while a browser is uploading, and touch buttons to resume /
 cancel the transfer. The host sleep guard follows the web version: a popup when
 enabled, auto-off after 10 minutes without activity or transfers, and the menu no
-longer auto-exits. A toggles the server, Y toggles the sleep guard, B exits.
+longer auto-exits. The server is turned on automatically every time the menu
+opens (started if it was off); A still toggles it, Y toggles the sleep guard,
+B exits.
 """
 import os
 import sys
@@ -1198,6 +1200,22 @@ def main():
     last_sig = None
     last_draw = 0.0
     last_ensure = 0.0
+
+    # 每次打开掌机端菜单都默认开启服务：没在跑就自动拉起（不用先按 A）
+    if not state_on:
+        log("auto start on open: service not running, starting...")
+        set_toast(T("正在启动服务…", "Starting service..."), 20.0)
+        draw_all()
+        control(True)
+        state_on = running()
+        if state_on:
+            set_toast(T("服务已启动", "Service started"), 3.0)
+            if awake_on:
+                ensure_awake_file()
+        else:
+            set_toast(T("服务启动失败，请看 menu.log", "Failed to start, see menu.log"), 5.0)
+        log("auto start on open: running=%s" % state_on)
+
     try:
         while not done:
             now = time.time()

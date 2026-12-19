@@ -1668,13 +1668,14 @@ small{color:#888}
 #upbox .fill{height:100%;width:100%;transform:scaleX(0);transform-origin:left center;
  background:linear-gradient(90deg,#3a7bd5,#63abf0);border-radius:5px;
  transition:transform .18s linear;will-change:transform}
-#upbox .fn{margin-top:8px;color:#444;font-size:12px;line-height:1.45;
+#upbox .fn{margin-top:8px;min-height:35px;color:#444;font-size:12px;line-height:1.45;
  display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;
  overflow-wrap:anywhere;word-break:break-word}
-#upbox .dir{display:none;margin-top:3px;color:#7a8fa6;font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#upbox .dir{display:block;visibility:hidden;margin-top:3px;height:15px;line-height:15px;color:#7a8fa6;font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #upbox .dir::before{content:'→ '}
 #upbox .meta{display:flex;justify-content:space-between;color:#777;font-size:12px;margin-top:4px;
- font-variant-numeric:tabular-nums}
+ min-height:17px;line-height:17px;white-space:nowrap;font-variant-numeric:tabular-nums}
+#upbox .meta span{min-width:0;overflow:hidden;text-overflow:ellipsis}
 #upbox .spd{color:#3a7bd5;font-weight:600}
 #upbox .acts{margin-top:10px;text-align:right;display:none}
 #upbox .acts button{padding:4px 12px;margin-left:6px;font-size:12px;border:1px solid #9dc3ea;
@@ -1714,11 +1715,11 @@ small{color:#888}
 #rsbox .rsl a{color:#7a8fa6;text-decoration:none}
 #rsbox .rsl a:hover{color:#3a7bd5;text-decoration:underline}
 #upbox.done{border-color:#bfe3c3}#upbox.done .fill{background:#43a047}#upbox.done .pct{color:#2e7d32}
-#upbox.done .acts{display:none}
+#upbox.done .acts{display:block;visibility:hidden}
 #upbox .note{margin-top:9px;padding-top:8px;border-top:1px dashed #e6ebf1;color:#7a8fa6;
- font-size:11px;line-height:1.5}
+ font-size:11px;line-height:1.5;min-height:17px}
 #upbox .uq{margin-top:9px;padding-top:8px;border-top:1px dashed #e6ebf1;display:none;
- max-height:136px;overflow:auto}
+ max-height:72px;overflow:auto}
 #upbox .qi{display:flex;align-items:baseline;gap:8px;font-size:12px;color:#4a5a6a;padding:2px 0}
 #upbox .qi .qn{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #upbox .qi .qp{color:#7a8fa6;font-variant-numeric:tabular-nums;white-space:nowrap}
@@ -2030,7 +2031,7 @@ function upUI(o){
   let pt=Math.floor(x)+'%';if(pt!==L.pt){L.pt=pt;UE.pct.textContent=pt}
   let sx=(x/100).toFixed(3);if(sx!==L.sx){L.sx=sx;UE.fill.style.transform='scaleX('+sx+')'}}
  if(o.fn!=null&&o.fn!==L.fn){L.fn=o.fn;UE.fn.textContent=o.fn;UE.fn.title=o.fn}
- if(o.dir!=null&&o.dir!==L.dir){L.dir=o.dir;UE.dir.textContent=o.dir;UE.dir.title=o.dir;UE.dir.style.display=o.dir?'block':'none'}
+ if(o.dir!=null&&o.dir!==L.dir){L.dir=o.dir;UE.dir.textContent=o.dir;UE.dir.title=o.dir;UE.dir.style.visibility=o.dir?'visible':'hidden'}
  if(o.size!=null&&o.size!==L.size){L.size=o.size;UE.size.textContent=o.size}
  if(o.spd!=null&&o.spd!==L.spd){L.spd=o.spd;UE.spd.textContent=o.spd}
  if(o.eta!=null&&o.eta!==L.eta){L.eta=o.eta;UE.eta.textContent=o.eta}
@@ -2826,7 +2827,7 @@ function runTask(t){
     if(t.state!=='run')break;
     let x=t.files[i];
     upUI({title:'上传中 '+(i+1)+'/'+t.files.length,fn:x.name,dir:(x.sub||''),
-          cnt:queueNote(),eta:''});
+          cnt:queueNote()});
     let mode='replace';
     /* 续传的文件只有 .part，本来就该覆盖，不用再问一遍 */
     let resuming=((x.got||0)>0);
@@ -3324,13 +3325,14 @@ small{color:#888}
 #upbox .fill{height:100%;width:100%;transform:scaleX(0);transform-origin:left center;
  background:linear-gradient(90deg,#3a7bd5,#63abf0);border-radius:5px;
  transition:transform .18s linear;will-change:transform}
-#upbox .fn{margin-top:8px;color:#444;font-size:12px;line-height:1.45;
+#upbox .fn{margin-top:8px;min-height:35px;color:#444;font-size:12px;line-height:1.45;
  display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;
  overflow-wrap:anywhere;word-break:break-word}
-#upbox .dir{display:none;margin-top:3px;color:#7a8fa6;font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#upbox .dir{display:block;visibility:hidden;margin-top:3px;height:15px;line-height:15px;color:#7a8fa6;font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #upbox .dir::before{content:'→ '}
 #upbox .meta{display:flex;justify-content:space-between;color:#777;font-size:12px;margin-top:4px;
- font-variant-numeric:tabular-nums}
+ min-height:17px;line-height:17px;white-space:nowrap;font-variant-numeric:tabular-nums}
+#upbox .meta span{min-width:0;overflow:hidden;text-overflow:ellipsis}
 #upbox .spd{color:#3a7bd5;font-weight:600}
 #upbox .acts{margin-top:10px;text-align:right;display:none}
 #upbox .acts button{padding:4px 12px;margin-left:6px;font-size:12px;border:1px solid #9dc3ea;
@@ -3370,11 +3372,11 @@ small{color:#888}
 #rsbox .rsl a{color:#7a8fa6;text-decoration:none}
 #rsbox .rsl a:hover{color:#3a7bd5;text-decoration:underline}
 #upbox.done{border-color:#bfe3c3}#upbox.done .fill{background:#43a047}#upbox.done .pct{color:#2e7d32}
-#upbox.done .acts{display:none}
+#upbox.done .acts{display:block;visibility:hidden}
 #upbox .note{margin-top:9px;padding-top:8px;border-top:1px dashed #e6ebf1;color:#7a8fa6;
- font-size:11px;line-height:1.5}
+ font-size:11px;line-height:1.5;min-height:17px}
 #upbox .uq{margin-top:9px;padding-top:8px;border-top:1px dashed #e6ebf1;display:none;
- max-height:136px;overflow:auto}
+ max-height:72px;overflow:auto}
 #upbox .qi{display:flex;align-items:baseline;gap:8px;font-size:12px;color:#4a5a6a;padding:2px 0}
 #upbox .qi .qn{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #upbox .qi .qp{color:#7a8fa6;font-variant-numeric:tabular-nums;white-space:nowrap}
@@ -3686,7 +3688,7 @@ function upUI(o){
   let pt=Math.floor(x)+'%';if(pt!==L.pt){L.pt=pt;UE.pct.textContent=pt}
   let sx=(x/100).toFixed(3);if(sx!==L.sx){L.sx=sx;UE.fill.style.transform='scaleX('+sx+')'}}
  if(o.fn!=null&&o.fn!==L.fn){L.fn=o.fn;UE.fn.textContent=o.fn;UE.fn.title=o.fn}
- if(o.dir!=null&&o.dir!==L.dir){L.dir=o.dir;UE.dir.textContent=o.dir;UE.dir.title=o.dir;UE.dir.style.display=o.dir?'block':'none'}
+ if(o.dir!=null&&o.dir!==L.dir){L.dir=o.dir;UE.dir.textContent=o.dir;UE.dir.title=o.dir;UE.dir.style.visibility=o.dir?'visible':'hidden'}
  if(o.size!=null&&o.size!==L.size){L.size=o.size;UE.size.textContent=o.size}
  if(o.spd!=null&&o.spd!==L.spd){L.spd=o.spd;UE.spd.textContent=o.spd}
  if(o.eta!=null&&o.eta!==L.eta){L.eta=o.eta;UE.eta.textContent=o.eta}
@@ -4483,7 +4485,7 @@ function runTask(t){
     if(t.state!=='run')break;
     let x=t.files[i];
     upUI({title:'Uploading '+(i+1)+'/'+t.files.length,fn:x.name,dir:(x.sub||''),
-          cnt:queueNote(),eta:''});
+          cnt:queueNote()});
     let mode='replace';
     /* a resumed file only has a .part, overwriting is expected, never ask again */
     let resuming=((x.got||0)>0);

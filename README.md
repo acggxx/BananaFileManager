@@ -134,7 +134,7 @@ python3 BananaFileManager.py   # 或前台直接运行
 **方式三：直接放根目录包**
 
 ```sh
-python3 tools/make-local-package.py 2.7
+python3 tools/make-local-package.py 2.8
 ```
 
 解压出来是一个 `BananaFileManager/` 文件夹（含 `libs/`、`fonts/`、证书、Ports 入口），整个丢到 `/data` 下即可 `sh start.sh`，无需安装。
@@ -142,10 +142,10 @@ python3 tools/make-local-package.py 2.7
 **方式四：Store 包**
 
 ```sh
-python3 tools/make-store-package.py 2.7
+python3 tools/make-store-package.py 2.8
 ```
 
-输出 `dist/BananaFileManager-2.7-aarch64.zip`：服务器 + `library.py` + `awake.py` + `menu.py`（内置 PySDL2 与字体）+ `launch.sh` / `start.sh` / `stop.sh` + `VERSION` + 256 px 图标，并随包附带自签证书（`cert/`）。首次启动会把证书复制到 `data/cert`，掌机没有 `openssl` 也能直接使用 HTTPS（8443）；读不到证书时只监听 8080，菜单与启停脚本仍能正确识别服务状态。
+输出 `dist/BananaFileManager-2.8-aarch64.zip`：服务器 + `library.py` + `awake.py` + `menu.py`（内置 PySDL2 与字体）+ `launch.sh` / `start.sh` / `stop.sh` + `VERSION` + 256 px 图标，并随包附带自签证书（`cert/`）。首次启动会把证书复制到 `data/cert`，掌机没有 `openssl` 也能直接使用 HTTPS（8443）；读不到证书时只监听 8080，菜单与启停脚本仍能正确识别服务状态。
 
 ## 使用
 
@@ -157,7 +157,7 @@ python3 tools/make-store-package.py 2.7
 - **复制 / 移动**：每行「复制」「移动」→ 打开目标文件夹 →「📋 粘贴」
 - **语言**：右上角 🌐 切换中文 / English，立即生效并记在浏览器里
 - **停止**：`sh /data/BananaFileManager/stop.sh`
-- **服务版本**：HTTP 响应头 `Server: BananaFileManager/2.7`
+- **服务版本**：HTTP 响应头 `Server: BananaFileManager/2.8`
 
 ## 安全
 
@@ -202,6 +202,8 @@ docs/screenshots/           中英文界面截图
 ```
 
 ## 更新记录
+
+- **2.8** — 修复防休眠按钮只在文件管理页显示：游戏管理页头也加上「☕ 防休眠」按钮（中英文界面同步），与文件管理页共享开关状态、主机端防休眠（合盖不断连）与 10 分钟无操作自动关
 
 - **2.7** — 修复开启防休眠后合盖仍断连：新增主机端防休眠模块 `awake.py`，开启防休眠时暂存本应用的 `/run/banana/game.pid` 并把 `/run/banana/transfer.pid` 指向运行中的服务进程，bananad 不再在合盖时休眠 / 暂停服务；关闭、到期或退出时自动还原；网页防休眠同时通知服务端保活（`/api/awake`，10 分钟无操作 / 传输自动关），`https://` 下仍叠加浏览器 Wake Lock，掌机 Y 键与网页开关共用同一套保护
 - **2.6** — 新增「游戏管理」：页头「📁 文件管理 / 🎮 游戏管理」两个标签；22 平台识别（新增 Nintendo 3DS 与 PlayStation 2）及天马 / ES-DE / SaveDeck 封面匹配与刮削；「本地 ROM 对比 / 掌机已有 ROM」两种模式；选 ROM 文件夹自动扫描封面、多文件夹累加、子文件夹勾选弹窗、拖入多个文件夹；平台筛选、可点击的汇总徽章、列表 / 封面墙、封面大小（默认封面形状 / 正方形 / 长方形）、手动封面、失败重试、同名冲突提示、仅删封面或删 ROM 与封面、清除 ROM 传输列表；传输中切换标签 / 换卡 / 切语言二次确认并清理断点；中文品牌改名「香蕉全能管理器」，掌机下屏署名「Power by acggxx」；修复 HTTPS 证书丢失问题，证书随商店包附带并在首次启动时自动恢复
@@ -364,7 +366,7 @@ python3 BananaFileManager.py   # or run in the foreground
 **Option 3: drop-in folder package**
 
 ```sh
-python3 tools/make-local-package.py 2.7
+python3 tools/make-local-package.py 2.8
 ```
 
 Unzip it, put the `BananaFileManager/` folder (with `libs/`, `fonts/`, the certificate and the Ports entry) under `/data` and run `sh start.sh`. Nothing to install.
@@ -372,10 +374,10 @@ Unzip it, put the `BananaFileManager/` folder (with `libs/`, `fonts/`, the certi
 **Option 4: Store package**
 
 ```sh
-python3 tools/make-store-package.py 2.7
+python3 tools/make-store-package.py 2.8
 ```
 
-Outputs `dist/BananaFileManager-2.7-aarch64.zip`: the server, `library.py`, `awake.py`, `menu.py` (bundled PySDL2 and font), `launch.sh` / `start.sh` / `stop.sh`, `VERSION`, the 256 px icon, and the bundled self-signed certificate under `cert/`. On first start the certificate is copied to `data/cert`, so HTTPS (8443) works even on devices without `openssl`; without a certificate only 8080 is served, and the menu and start/stop scripts still detect the server state correctly.
+Outputs `dist/BananaFileManager-2.8-aarch64.zip`: the server, `library.py`, `awake.py`, `menu.py` (bundled PySDL2 and font), `launch.sh` / `start.sh` / `stop.sh`, `VERSION`, the 256 px icon, and the bundled self-signed certificate under `cert/`. On first start the certificate is copied to `data/cert`, so HTTPS (8443) works even on devices without `openssl`; without a certificate only 8080 is served, and the menu and start/stop scripts still detect the server state correctly.
 
 ## Use
 
@@ -387,7 +389,7 @@ Open the page and you get the file list — there is no login page. You can also
 - **Copy / move**: Copy or Move on a row → open the target folder → "📋 Paste"
 - **Language**: 🌐 in the top-right switches Chinese / English instantly and is remembered in the browser
 - **Stop**: `sh /data/BananaFileManager/stop.sh`
-- **Server version**: HTTP header `Server: BananaFileManager/2.7`
+- **Server version**: HTTP header `Server: BananaFileManager/2.8`
 
 ## Security
 
@@ -432,6 +434,8 @@ docs/screenshots/           Chinese and English UI screenshots
 ```
 
 ## Changelog
+
+- **2.8** — fixes the sleep guard button only appearing on the Files page: the Game Manager header now has the ☕ Sleep guard button too (Chinese and English UI), sharing its on/off state, the host-side guard (stays connected with the lid shut) and the 10-minute idle auto-off with the Files page
 
 - **2.7** — fixes disconnects when the lid is closed with the sleep guard on: a new host-side guard module `awake.py` stashes this app's `/run/banana/game.pid` and points `/run/banana/transfer.pid` at the live server process, so bananad no longer sleeps / SIGSTOPs the server on lid close; everything is restored on release, expiry or exit. The web sleep guard now also heartbeats the server (`/api/awake`, auto-off after 10 minutes without uploads or file activity) and still layers browser Wake Lock on `https://`; the handheld Y key and the web button share the same guard
 - **2.6** — adds the **Game Manager**: **📁 Files** and **🎮 Game Manager** tabs in the header; 22-platform recognition (adds Nintendo 3DS and PlayStation 2) and Tianma / ES-DE / SaveDeck cover matching and scraping; "local ROM compare" and "on-card ROMs" modes; auto-scan of covers when picking a ROM folder; multi-folder accumulation, subfolder picker dialog and dragging in several folders; platform filter, clickable summary chips, list / cover-wall views, cover size (Default shape / Square / Rectangle), manual covers, retry failed, duplicate-name warnings, delete covers only or ROM + covers, clear ROM list; leave-page confirmation that cleans up chunks when switching tabs / cards / language mid-transfer; localized Chinese brand name and the "Power by acggxx" bottom-screen credit; fixes HTTPS certificate loss — the certificate ships in the Store package and is restored automatically on first start

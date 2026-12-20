@@ -78,7 +78,7 @@ os.environ.setdefault("PYSDL2_DLL_PATH", "/usr/lib")
 AW_IDLE = 10 * 60
 NOSLEEP_FILE = "/run/banana/transfer.pid"
 HUD_URL = "http://127.0.0.1:8080"
-VERSION = "2.7"   # 上屏标题栏显示的版本号，与发布包/网页 server_version 保持一致
+VERSION = "2.8"   # 上屏标题栏显示的版本号，与发布包/网页 server_version 保持一致
 
 
 def log(m):

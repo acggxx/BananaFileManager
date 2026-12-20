@@ -366,6 +366,8 @@ header .sp{flex:1}
 .root.active,.libtag{background:#3a7bd5;color:#fff;padding:5px 10px;border-radius:5px}
 .wk{background:#2b333c;color:#cfe0f2;border:1px solid #3d4a58;border-radius:6px;padding:5px 10px;font-size:12px;cursor:pointer;text-decoration:none}
 .wk:hover{background:#36404c}
+header .wk.on{background:#1f6f3f;border-color:#2e8b52;color:#eafaf0}
+header .wk.onwarn{background:#6b5010;border-color:#8a6a15;color:#ffe9b0}
 main{max-width:1180px;margin:16px auto;padding:0 14px 40px}
 .card{background:#fff;border:1px solid #e3e8ef;border-radius:12px;padding:12px 14px;margin:12px 0;box-shadow:0 1px 3px #0000000d}
 .card h2{font-size:14px;margin:0 0 9px;color:#1a4d80}
@@ -483,6 +485,8 @@ html.dark .chip.ok{background:#17331f;border-color:#255238;color:#8fe0a8}
 html.dark .chip.warn{background:#3a2f14;border-color:#5c4a1f;color:#f0d08a}
 html.dark .chip.bad{background:#3a1d1d;border-color:#5c2d2d;color:#f0a3a3}
 html.dark header{background:#0e1218}
+html.dark header .wk.on{background:#1f6f3f;border-color:#2e8b52;color:#eafaf0}
+html.dark header .wk.onwarn{background:#4a3a0f;border-color:#6b5416;color:#ffe9b0}
 html.dark .root.active,html.dark .libtag{background:#2f6ac0}
 html.dark .chip.click:hover{filter:brightness(1.18)}
 html.dark .chip.cursel{outline-color:#6aa9ff}
@@ -526,6 +530,7 @@ html.dark .dlgwarn{background:#3a1d1d;border-color:#5c2d2d;color:#f0a3a3}
 <a class="root" href="@@BACKHREF@@">[[back]]</a>
 <span class="libtag">[[libtag]]</span>
 <span class="sp"></span>
+<button id="wk" class="wk" onclick="awakeToggle()">☕ 防休眠：关</button>
 <button id="th" class="wk" onclick="themeToggle()">🌙</button>
 <a class="wk" href="@@LANGHREF@@">[[lang]]</a>
 </header>
@@ -2092,6 +2097,74 @@ async function retryFailed(){
  const acts=up.fails.map(function(f){return f.act;});
  await runQueue(acts,true);
 }
+
+/* ---------- sleep guard: keep the handheld awake (lid shut stays connected) + this device's Wake Lock ---------- */
+const AWKEY='bfm_awake',AW_IDLE=10*60*1000;
+let AW={on:false,lock:null,host:false,last:0};
+function renderAwake(){
+ let b=document.getElementById('wk');if(!b)return;
+ b.textContent=AW.on?(AW.lock?L('☕ 防休眠：开','☕ Sleep guard: on'):(AW.host?L('☕ 防休眠：开（掌机）','☕ Sleep guard: on (handheld)'):L('☕ 防休眠：开（受限）','☕ Sleep guard: on (limited)'))):L('☕ 防休眠：关','☕ Sleep guard: off');
+ b.classList.remove('on');b.classList.remove('onwarn');
+ if(AW.on)b.classList.add((AW.lock||AW.host)?'on':'onwarn');
+ b.title=!AW.on
+  ?L('掌机合盖不断连，并阻止这台设备（电脑 / 手机）空闲休眠、锁屏；10 分钟没有上传或文件操作会自动关掉','Keeps the handheld awake with the lid shut, and keeps this device (PC / phone) from idling into sleep or a lock screen; turns itself off after 10 minutes without uploads or file activity')
+  :(AW.host&&AW.lock?L('掌机合盖不断连，这台设备也不会空闲休眠 / 锁屏；10 分钟没有上传或文件操作会自动关掉','The handheld stays awake with the lid shut, and this device will not idle into sleep or a lock screen; off after 10 minutes without uploads or file activity')
+   :AW.host?L('掌机已保持唤醒（合盖不断连）；这个 http 地址浏览器不允许阻止这台设备自身休眠，换 https 打开可同时生效；10 分钟没有上传或文件操作会自动关掉','The handheld stays awake (lid shut stays connected); this browser address is plain http, so this device itself cannot be kept from sleeping (open https for that too); off after 10 minutes without uploads or file activity')
+   :AW.lock?L('正在阻止这台设备休眠；10 分钟没有上传或文件操作会自动关掉','This device is being kept awake; released after 10 minutes without uploads or file activity')
+   :L('开关是开的，但还没能保持唤醒：换 https 打开，或确认掌机服务支持主机端防休眠','The switch is on, but nothing is held awake yet: open https or check that the server supports the host-side sleep guard'));
+}
+function touchAct(){AW.last=Date.now()}
+function awakeHost(on){
+ fetch('/api/awake?on='+(on?1:0),{cache:'no-store'}).then(function(r){return r.json()}).then(function(j){
+  if(on&&!AW.on)return;
+  AW.host=!!(j&&j.ok&&j.host);renderAwake();
+ }).catch(function(){if(!on){AW.host=false;renderAwake()}});
+}
+function awakeHold(){
+ if(!AW.on)return;
+ awakeHost(true);
+ if(!(navigator.wakeLock&&navigator.wakeLock.request)){
+  AW.lock=null;renderAwake();
+  toast(L('防休眠已打开：掌机会保持唤醒，合盖也不断连（这个 http 地址浏览器不允许阻止这台设备自身休眠，换 https 可同时生效）','Sleep guard on: the handheld stays awake with the lid shut (this plain http address cannot stop this device itself from sleeping; open https for that too)'));
+  return;
+ }
+ navigator.wakeLock.request('screen').then(function(l){
+  AW.lock=l;renderAwake();
+  toast(L('防休眠已打开：掌机合盖不断连，这台设备也不会空闲休眠 / 锁屏（10 分钟没有上传或文件操作会自动关）','Sleep guard on: the handheld stays awake with the lid shut, and this device will not idle into sleep or a lock screen (off after 10 minutes without uploads or file activity)'));
+  l.addEventListener('release',function(){
+   AW.lock=null;renderAwake();
+   if(AW.on&&document.visibilityState==='visible')setTimeout(awakeHold,600)});
+ }).catch(function(e){
+  AW.lock=null;renderAwake();
+  toast(L('浏览器拒绝了这台设备的 Wake Lock：','The browser refused this device\'s Wake Lock: ')+((e&&e.message)||e)+L('（掌机端防休眠不受影响）',' (the handheld stays awake regardless)'));
+ });
+ renderAwake();
+}
+function awakeOff(why){
+ let was=AW.on;
+ AW.on=false;AW.host=false;
+ try{if(AW.lock){AW.lock.release();AW.lock=null}}catch(e){}
+ try{localStorage.setItem(AWKEY,'0')}catch(e){}
+ fetch('/api/awake?on=0',{cache:'no-store'}).catch(function(){});
+ renderAwake();
+ if(was&&why)toast(L('防休眠已关闭（'+why+'）','Sleep guard off ('+why+')'));
+}
+function awakeToggle(){
+ if(AW.on){awakeOff(L('手动关闭','turned off by hand'));return}
+ AW.on=true;AW.last=Date.now();
+ try{localStorage.setItem(AWKEY,'1')}catch(e){}
+ awakeHold();
+}
+setInterval(function(){
+ if(!AW.on)return;
+ if(Date.now()-AW.last>AW_IDLE){awakeOff(L('10 分钟没有上传或文件操作','10 minutes without uploads or file activity'));return}
+ awakeHost(true);
+},20000);
+document.addEventListener('click',function(){touchAct()},true);
+document.addEventListener('keydown',function(){touchAct()},true);
+document.addEventListener('visibilitychange',function(){
+ if(document.visibilityState==='visible'&&AW.on){awakeHost(true);if(!AW.lock)awakeHold()}});
+
 function themeToggle(){
  const d=document.documentElement.classList.toggle('dark');
  try{localStorage.setItem('bfm_theme',d?'1':'0');}catch(err){}
@@ -2104,6 +2177,10 @@ function themeToggle(){
  renderSummary();renderList();
  refreshTarget(true);
 })();
+
+AW.last=Date.now();
+if(localStorage.getItem(AWKEY)==='1'){AW.on=true;awakeHold()}
+renderAwake();
 </script>
 </body></html>
 """

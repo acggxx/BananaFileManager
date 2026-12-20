@@ -5916,7 +5916,7 @@ def _awake_web_set(on):
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
-    server_version = "BananaFileManager/2.7"
+    server_version = "BananaFileManager/2.8"
     # 读超时：客户端宣称的长度比实际发的多时，别把线程吊死在那里
     timeout = 120
 

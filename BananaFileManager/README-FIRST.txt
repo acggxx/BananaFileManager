@@ -1,4 +1,4 @@
-BananaFileManager 2.7 —— 直接放根目录版（中英双语）
+BananaFileManager 2.8 —— 直接放根目录版（中英双语）
 =====================================================
 
 这个压缩包解压后原样放进掌机存储卡的数据分区根目录（就是能看到 roms/ 目录的那一层，
@@ -39,6 +39,11 @@ certificate once). No login by default. The UI follows the system language;
 the 🌐 button in the page header switches Chinese / English at any time.
 The server is turned on automatically each time the menu opens.
 In the menu: A = start/stop the server, Y = sleep guard on/off, B = exit.
+
+2.8 新增：游戏管理页也加上防休眠按钮
+--------------------------------------------
+  * 防休眠按钮（☕ 防休眠）现在文件管理、游戏管理页头都有，中英文界面同步；
+    两个页面共享开关状态，掌机合盖不断连，10 分钟无操作或传输自动关闭。
 
 2.7 新增：修复开防休眠合盖后仍断连
 --------------------------------------------

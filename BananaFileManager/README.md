@@ -23,19 +23,14 @@ library, one file, zero dependencies.
 
 ## 截图 / Screenshots
 
-| 中文 / Chinese | |
-|---|---|
-| ![文件列表，勾选三行后的批量操作条](docs/screenshots/zh-desktop.png) | ![同一列表的深色主题](docs/screenshots/zh-dark.png) |
-| 文件列表，勾了三行，上面那条是批量操作 | 深色主题 |
-| ![roms/neogeo 目录，面包屑是 根目录 / roms / neogeo](docs/screenshots/zh-folders.png) | ![窄窗口下的卡片式列表，批量条固定在底部](docs/screenshots/zh-mobile.png) |
-| 子目录（带面包屑） | 手机竖屏 |
+每组截图**左为中文、右为英文**，展示同一界面，左右一一对应：
 
-| English | |
-|---|---|
-| ![File list with three rows ticked, the batch bar above the table](docs/screenshots/en-desktop.png) | ![The same list in the dark theme](docs/screenshots/en-dark.png) |
-| File list — three rows ticked for one action | Dark theme |
-| ![NEOGEO roms folder, breadcrumb Root / roms / neogeo](docs/screenshots/en-folders.png) | ![Card layout on a narrow window, batch bar at the bottom](docs/screenshots/en-mobile.png) |
-| A subfolder, with the breadcrumb | Phone layout |
+| 中文 / Chinese | English |
+|:---:|:---:|
+| ![文件列表，勾选三行后顶部出现批量操作条](docs/screenshots/zh-desktop.png) | ![File list — three rows ticked, batch bar above the table](docs/screenshots/en-desktop.png) |
+| ![同一列表的深色主题](docs/screenshots/zh-dark.png) | ![The same list in the dark theme](docs/screenshots/en-dark.png) |
+| ![roms/neogeo 目录，面包屑为 根目录 / roms / neogeo](docs/screenshots/zh-folders.png) | ![NEOGEO roms folder — breadcrumb Root / roms / neogeo](docs/screenshots/en-folders.png) |
+| ![窄窗口下的卡片式列表，批量条固定在底部](docs/screenshots/zh-mobile.png) | ![Card layout on a narrow window — batch bar at the bottom](docs/screenshots/en-mobile.png) |
 
 都是这版在 RG DS Plus 上跑出来的真实界面；排序、明暗主题和语言都记在浏览器里。
 Captured from this build on an RG DS Plus; the sort order, theme and language are
@@ -211,7 +206,7 @@ sh stop.sh
 python3 BananaFileManager.py     # or run it in the foreground
 ```
 
-**Drop-in folder** — `python3 tools/make-local-package.py 2.5` builds a zip whose
+**Drop-in folder** — `python3 tools/make-local-package.py 2.5.1` builds a zip whose
 `BananaFileManager/` folder (with `libs/`, `fonts/`, the certificate and the
 Ports entry) just goes under `/data`; then `sh start.sh`. Nothing to install.
 

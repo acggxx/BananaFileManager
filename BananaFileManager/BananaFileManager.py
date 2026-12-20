@@ -5783,7 +5783,7 @@ def render_index(root_key, rel, entries, msg="", app=False):
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
-    server_version = "BananaFileManager/2.5"
+    server_version = "BananaFileManager/2.5.1"
     # 读超时：客户端宣称的长度比实际发的多时，别把线程吊死在那里
     timeout = 120
 

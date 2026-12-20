@@ -14,6 +14,13 @@ menu with dual-screen HUD.
 给掌机用的浏览器文件服务器：同一个 Wi-Fi 下的电脑或手机的浏览器里就能浏览、上传、
 下载掌机文件，不用数据线、不用 SMB 映射。纯 Python 3 标准库，一个文件，零依赖。
 
+## 2.5.1 新增功能 / What's New in 2.5.1
+
+- **新像素图标**：按 BananaOS I1 规范重做图标——蓝色文件夹 + 金黄 `BFM` 点阵字，透明背景、1px 描边、左上受光；提供 32×32（Store）、精确 2× 放大的 64×64，以及 8× 放大的 256×256（Ports / Store 包），取代旧的蓝色圆角渲染图
+- **掌机上屏版本号**：掌机菜单上屏标题栏右侧显示当前版本号（如 `v2.5.1`），网页服务端标识同步更新
+- **New pixel icon**: rebuilt to the BananaOS I1 spec — blue folder with gold `BFM` pixel lettering, transparent background, 1px outline, top-left lighting; ships 32×32 (Store), an exact 2× 64×64, and an 8× 256×256 (Ports / Store package), replacing the old rounded render
+- **Version on the handheld top screen**: the current version (e.g. `v2.5.1`) is shown on the right of the top-screen title bar; the web server version string is updated to match
+
 ## 2.5 新增功能 / What's New in 2.5
 
 - **掌机电量显示**：掌机菜单上屏右上角显示掌机电量（百分比 + 电池图标），充电时电池图标内叠金色闪电并整块变绿，充满绿色，≤15% 低电红色；读不到电池节点时退回原来的副标题
@@ -86,21 +93,14 @@ menu with dual-screen HUD.
 
 ## 截图 / Screenshots
 
-**中文**
+每组截图**左为中文、右为英文**，展示同一界面，左右一一对应：
 
-| 文件列表（勾选三行后的批量操作条） | 深色主题 |
-|---|---|
-| ![文件列表，勾选三行后的批量操作条](docs/screenshots/zh-desktop.png) | ![同一列表的深色主题](docs/screenshots/zh-dark.png) |
-| 子目录（带面包屑） | 手机竖屏 |
-| ![roms/neogeo 目录，面包屑是 根目录 / roms / neogeo](docs/screenshots/zh-folders.png) | ![窄窗口下的卡片式列表，批量条固定在底部](docs/screenshots/zh-mobile.png) |
-
-**English**
-
-| File list (three rows ticked for one action) | Dark theme |
-|---|---|
-| ![File list with three rows ticked, the batch bar above the table](docs/screenshots/en-desktop.png) | ![The same list in the dark theme](docs/screenshots/en-dark.png) |
-| Subfolder (breadcrumb) | Phone layout |
-| ![NEOGEO roms folder, breadcrumb Root / roms / neogeo](docs/screenshots/en-folders.png) | ![Card layout on a narrow window, batch bar at the bottom](docs/screenshots/en-mobile.png) |
+| 中文 / Chinese | English |
+|:---:|:---:|
+| ![文件列表，勾选三行后顶部出现批量操作条](docs/screenshots/zh-desktop.png) | ![File list — three rows ticked, batch bar above the table](docs/screenshots/en-desktop.png) |
+| ![同一列表的深色主题](docs/screenshots/zh-dark.png) | ![The same list in the dark theme](docs/screenshots/en-dark.png) |
+| ![roms/neogeo 目录，面包屑为 根目录 / roms / neogeo](docs/screenshots/zh-folders.png) | ![NEOGEO roms folder — breadcrumb Root / roms / neogeo](docs/screenshots/en-folders.png) |
+| ![窄窗口下的卡片式列表，批量条固定在底部](docs/screenshots/zh-mobile.png) | ![Card layout on a narrow window — batch bar at the bottom](docs/screenshots/en-mobile.png) |
 
 Captured from the real UI on an RG DS Plus; the rows are what a card really holds.
 Sort order, theme and language are remembered per browser. 截图都是在 RG DS Plus 上
@@ -143,7 +143,7 @@ sh stop.sh       # 停止 / stop
 不想跑安装脚本的话，`tools/make-local-package.py` 打的是「直接放根目录」的整目录包：
 
 ```sh
-python3 tools/make-local-package.py 2.5
+python3 tools/make-local-package.py 2.5.1
 ```
 
 解压出来是一个 `BananaFileManager/` 文件夹（含 `libs/`、`fonts/`、证书、Ports 入口），
@@ -153,7 +153,7 @@ python3 tools/make-local-package.py 2.5
 That script builds the drop-in folder instead:
 
 ```sh
-python3 tools/make-local-package.py 2.5
+python3 tools/make-local-package.py 2.5.1
 ```
 
 Unzip it, put the `BananaFileManager/` folder at the root of `/data`, run `sh start.sh`.
@@ -230,7 +230,7 @@ the first start instead.
 ## Store 版 / The Store package
 
 ```sh
-python3 tools/make-store-package.py 2.5      # -> dist/BananaFileManager-2.5-aarch64.zip
+python3 tools/make-store-package.py 2.5.1  # -> dist/BananaFileManager-2.5.1-aarch64.zip
 ```
 
 BananaOS 的 App Store 装的是这个包：服务器 + `menu.py`（内置 PySDL2 与字体）+

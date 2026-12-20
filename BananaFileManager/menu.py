@@ -73,6 +73,7 @@ os.environ.setdefault("PYSDL2_DLL_PATH", "/usr/lib")
 AW_IDLE = 10 * 60
 NOSLEEP_FILE = "/run/banana/transfer.pid"
 HUD_URL = "http://127.0.0.1:8080"
+VERSION = "2.5.1"   # 上屏标题栏显示的版本号，与发布包/网页 server_version 保持一致
 
 
 def log(m):
@@ -894,6 +895,8 @@ def main():
         P = PAL
         _bg(rect, box)
         _head(rect, box, text, T("无线文件传输", "Wi-Fi File Server"), batt)
+        # 版本号：标题右侧小字，落在标题与电量胶囊之间的空隙，不与两者重叠
+        text(fsmall, "v" + VERSION, 412, 58, P["GRAY"])
 
         # 服务状态 + 防休眠
         box(44, 102, 356, 50, P["PANEL"], P["TEAL"] if state_on else P["EDGE"], 2)

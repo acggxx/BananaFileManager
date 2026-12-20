@@ -73,7 +73,7 @@ os.environ.setdefault("PYSDL2_DLL_PATH", "/usr/lib")
 AW_IDLE = 10 * 60
 NOSLEEP_FILE = "/run/banana/transfer.pid"
 HUD_URL = "http://127.0.0.1:8080"
-VERSION = "2.5.1"   # 上屏标题栏显示的版本号，与发布包/网页 server_version 保持一致
+VERSION = "2.6"   # 上屏标题栏显示的版本号，与发布包/网页 server_version 保持一致
 
 
 def log(m):
@@ -537,7 +537,7 @@ def main():
             and os.environ.get("BFM_FORCE_DUAL") != "0"):
         try:
             for x in (0, panel_w):
-                w = sdl2.SDL_CreateWindow(b"BananaFileManager", x, 0, panel_w, panel_h,
+                w = sdl2.SDL_CreateWindow(T("香蕉全能管理器", "BananaFileManager").encode("utf-8"), x, 0, panel_w, panel_h,
                                           sdl2.SDL_WINDOW_FULLSCREEN | sdl2.SDL_WINDOW_SHOWN)
                 if not w:
                     raise RuntimeError("SDL_CreateWindow(x=%d): %s" % (x, sdl2.SDL_GetError()))
@@ -561,7 +561,7 @@ def main():
             wins, renderers = [], []
     if not dual:
         # 用 sdl2.ext 高层 API（PortMaster 同款）——底层窗口在部分屏上报 CRTC 错误
-        win = sdl2.ext.Window("BananaFileManager", size=(640, 480),
+        win = sdl2.ext.Window(T("香蕉全能管理器", "BananaFileManager"), size=(640, 480),
                               flags=sdl2.SDL_WINDOW_FULLSCREEN)
         win.show()
         renderer = sdl2.ext.Renderer(win)
@@ -573,7 +573,11 @@ def main():
     fmed = ttf.TTF_OpenFont(cjk.encode(), int(22 * fs))
     fsmall = ttf.TTF_OpenFont(cjk.encode(), int(18 * fs))
     fclock = ttf.TTF_OpenFont(latin.encode(), int(62 * fs))
-    if not fbig or not fmed or not fsmall or not fclock:
+    # 中文品牌名「香蕉全能管理器」用中文字体单独开一号；英文仍是 Pixelify 34px
+    fbrand = None if EN else ttf.TTF_OpenFont(cjk.encode(), int(30 * fs))
+    # 下屏署名 Power by acggxx：正体、比标题小一号（28px）
+    facg = ttf.TTF_OpenFont(latin.encode(), int(28 * fs))
+    if not fbig or not fmed or not fsmall or not fclock or not facg or (not EN and not fbrand):
         log("font open failed: cjk=%r latin=%r err=%s" % (CJK, LATIN, sdl2.SDL_GetError()))
         return 1
 
@@ -837,10 +841,11 @@ def main():
                 rect(bx + dx_, by + dy_, bw_, 1, P["GOLD"])
         text(fsmall, "%d%%" % pct, bx + 40, y + 7, col)
 
-    def _head(rect, box, text, right_txt, batt=None):
+    def _head(rect, box, text, right_txt, batt=None, brand=None, brand_font=None):
         P = PAL
         box(44, 40, 552, 52, P["PANEL"], P["EDGE"], 2)
-        text(fbig, "BananaFileManager", 64, 44, P["GOLD"])
+        text(brand_font or fbig, brand or T("香蕉全能管理器", "BananaFileManager"),
+             64, 46 if brand_font is fbrand else (48 if brand_font is facg else 44), P["GOLD"])
         if batt and batt.get("ok"):
             _battery_pill(rect, box, text, batt)
         else:
@@ -894,7 +899,8 @@ def main():
         rect, box, text, fit, tw = T_
         P = PAL
         _bg(rect, box)
-        _head(rect, box, text, T("无线文件传输", "Wi-Fi File Server"), batt)
+        _head(rect, box, text, T("无线文件传输", "Wi-Fi File Server"), batt,
+              T("香蕉全能管理器", "BananaFileManager"), fbrand or fbig)
         # 版本号：标题右侧小字，落在标题与电量胶囊之间的空隙，不与两者重叠
         text(fsmall, "v" + VERSION, 412, 58, P["GRAY"])
 
@@ -1094,7 +1100,8 @@ def main():
         rect, box, text, fit, tw = T_
         P = PAL
         _bg(rect, box)
-        _head(rect, box, text, T("传输监控 HUD", "Transfer HUD"))
+        _head(rect, box, text, T("传输监控 HUD", "Transfer HUD"), None,
+              "Power by acggxx", facg)
         vm, vh = hud_view(now)
         if vm == "xfer":
             _xfer_card(rect, box, text, fit, tw, vh, now)
@@ -1332,11 +1339,12 @@ def main():
             sdl2.SDL_DestroyRenderer(renderer.renderer)
         if win is not None:
             sdl2.SDL_DestroyWindow(win.window)
-        for f in (fbig, fmed, fsmall, fclock):
-            try:
-                ttf.TTF_CloseFont(f)
-            except Exception:
-                pass
+        for f in (fbig, fmed, fsmall, fclock, fbrand, facg):
+            if f:
+                try:
+                    ttf.TTF_CloseFont(f)
+                except Exception:
+                    pass
         ttf.TTF_Quit()
         sdl2.SDL_Quit()
         log("menu exited (dual=%s)" % dual)

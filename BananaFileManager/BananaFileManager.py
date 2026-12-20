@@ -5,13 +5,14 @@ A file server in the browser for retro handhelds — stdlib only, single file.
 
 Store 里的图标启动它（或在本目录 sh launch.sh / sh start.sh），同一 Wi-Fi 下手机或电脑
 打开 http://<掌机IP>:8080/ 即可；上传按 4 MB 分片，关掉页面再从原位置续传。
-https://<掌机IP>:8443/ 在能生成证书时同时开着（首次启动用 openssl 写自签证书到
-data/cert）；浏览器提示证书不安全时点「高级 → 继续访问」。
+https://<掌机IP>:8443/ 同时开着（首次启动会沿用 cert/ 随包自签证书或包内旧证书到
+data/cert，本机有 openssl 时也可现生成）；浏览器提示证书不安全时点「高级 → 继续访问」。
 
 Start it from the Store's tile (or `sh launch.sh`), then open
 http://<handheld-ip>:8080/ on a phone or a computer on the same Wi-Fi. Uploads go
 up in 4 MB chunks and pick up again when the page is reopened. https://...:8443/
-is there too when a certificate can be made (openssl, first start, data/cert).
+is there too: a bundled cert/ or an existing certificate is reused into data/cert on
+first start (or openssl makes one when available).
 
 中英文在同一个文件里：页面模板 TPL_ZH / TPL_EN 各一份，界面默认跟系统语言走
 （/data/banana/settings.conf 的 language=，其次 $LANG），网页右上角 🌐 可以随时切，
@@ -47,6 +48,12 @@ import urllib.parse
 import tempfile
 import zipfile
 from http import HTTPStatus
+
+try:                      # 游戏库（原型）：独立模块；文件缺失时不影响文件管理
+    import library as _libpage
+except Exception:         # pragma: no cover
+    _libpage = None
+
 
 # ---------- 配置 ----------
 PORT = 8443
@@ -1623,7 +1630,7 @@ def local_addresses():
 # One per language, same placeholders; @@LANGSW@@ is filled with the 🌐 switch link.
 TPL_ZH = """<!doctype html><html lang="zh"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>BananaFileManager</title><script>try{if(localStorage.getItem('bfm_theme')==='1')
+<title>香蕉全能管理器</title><script>try{if(localStorage.getItem('bfm_theme')==='1')
  document.documentElement.className='dark'}catch(e){}</script><style>
 *{box-sizing:border-box}body{margin:0;font:14px -apple-system,system-ui,sans-serif;background:#f5f6f8;color:#222}
 header{background:#1b1f24;color:#fff;padding:10px 16px;display:flex;align-items:center;gap:12px;flex-wrap:wrap}
@@ -1977,7 +1984,7 @@ html.dark .bar select{background:#232c37;border-color:#33404e;color:#cfe0f2}
  html.dark #selbar.on{background:#141a21;border-top-color:#28313c;box-shadow:0 -4px 16px #0006}
 }
 </style></head><body>
-<header><h1>🍌 BananaFileManager</h1>@@ROOTS@@<button id="wk" class="wk"
+<header><h1>🍌 香蕉全能管理器</h1><a class="root active" href="@@HOMEHREF@@" title="文件管理">📁 文件管理</a><a class="root" href="@@LIBLINK@@" title="游戏管理">🎮 游戏管理</a><button id="wk" class="wk"
  onclick="awakeToggle()" title="不让这台设备（电脑 / 手机）空闲休眠、锁屏；10 分钟没有上传或文件操作会自动关掉">☕ 防休眠：关</button><button
  id="th" class="wk" onclick="themeToggle()" title="深色 / 浅色主题切换">🌙 深色</button>@@LANGSW@@</header>
 <main>
@@ -2790,7 +2797,7 @@ function cancelAll(){
   setTimeout(function(){if(ARM){ARM=0;renderActs()}},4000);
   return}
  ARM=0;doCancelAll()}
-function doCancelAll(){
+function doCancelAll(nextHref){
  if(CURX){try{CURX.abort()}catch(e){}}
  let ls=Q.slice();
  Q=[];RUN=null;HELD=false;UPLOADING=false;SUM=null;
@@ -2805,7 +2812,7 @@ function doCancelAll(){
   ls.forEach(function(t){t.files.forEach(function(x){
    jobs.push(rsDropFile(t,x))})});
   Promise.all(jobs).then(function(){
-   st('已取消上传，断点缓存清掉了');setTimeout(refresh,400)})},600)}
+   st('已取消上传，断点缓存清掉了');setTimeout(function(){if(nextHref)location.href=nextHref;else refresh()},400)})},600)}
 function sendChunk(url,blob,onProg){
  return new Promise(function(res){
   let xhr=new XMLHttpRequest();CURX=xhr;
@@ -3277,6 +3284,20 @@ document.addEventListener('click',function(e){
 window.addEventListener('popstate',function(){
  if(UPLOADING||opActive())navTo(location.href,true);else location.reload();
 });
+/* 上传中切到「游戏管理」：整页跳转会中断传输，先确认；确认后走取消流程清掉断点再跳 */
+document.addEventListener('click',function(e){
+ if(e.defaultPrevented||e.button!==0||e.ctrlKey||e.metaKey||e.shiftKey||e.altKey)return;
+ if(!(UPLOADING||Q.some(function(t){return t.state!=='done'})))return;
+ let a=e.target&&e.target.closest?e.target.closest('a'):null;if(!a)return;
+ let h=a.getAttribute('href')||'';
+ if(h.indexOf('/library')!==0)return;
+ e.preventDefault();
+ if(!window.confirm('正在上传文件，切到「游戏管理」会中断当前传输。\\n确定中断传输并离开吗？'))return;
+ doCancelAll(a.href);
+});
+window.addEventListener('beforeunload',function(ev){
+ if(UPLOADING||Q.some(function(t){return t.state!=='done'})){ev.preventDefault();ev.returnValue='';return '';}
+});
 function collectDrop(dt){
  let items=dt.items?[...dt.items]:[],entries=[],plain=[];
  items.forEach(function(it){
@@ -3674,7 +3695,7 @@ html.dark .bar select{background:#232c37;border-color:#33404e;color:#cfe0f2}
  html.dark #selbar.on{background:#141a21;border-top-color:#28313c;box-shadow:0 -4px 16px #0006}
 }
 </style></head><body>
-<header><h1>🍌 BananaFileManager</h1>@@ROOTS@@<button id="wk" class="wk"
+<header><h1>🍌 BananaFileManager</h1><a class="root active" href="@@HOMEHREF@@" title="Files">📁 Files</a><a class="root" href="@@LIBLINK@@" title="Game manager">🎮 Game Manager</a><button id="wk" class="wk"
  onclick="awakeToggle()" title="Keep this device (PC / phone) from idling into sleep or a lock screen; turns itself off after 10 minutes without uploads or file activity">☕ Sleep guard: off</button><button
  id="th" class="wk" onclick="themeToggle()" title="Switch between dark and light theme">🌙 Dark</button>@@LANGSW@@</header>
 <main>
@@ -4487,7 +4508,7 @@ function cancelAll(){
   setTimeout(function(){if(ARM){ARM=0;renderActs()}},4000);
   return}
  ARM=0;doCancelAll()}
-function doCancelAll(){
+function doCancelAll(nextHref){
  if(CURX){try{CURX.abort()}catch(e){}}
  let ls=Q.slice();
  Q=[];RUN=null;HELD=false;UPLOADING=false;SUM=null;
@@ -4502,7 +4523,7 @@ function doCancelAll(){
   ls.forEach(function(t){t.files.forEach(function(x){
    jobs.push(rsDropFile(t,x))})});
   Promise.all(jobs).then(function(){
-   st('Upload cancelled, resume cache cleared');setTimeout(refresh,400)})},600)}
+   st('Upload cancelled, resume cache cleared');setTimeout(function(){if(nextHref)location.href=nextHref;else refresh()},400)})},600)}
 function sendChunk(url,blob,onProg){
  return new Promise(function(res){
   let xhr=new XMLHttpRequest();CURX=xhr;
@@ -4974,6 +4995,20 @@ document.addEventListener('click',function(e){
 });
 window.addEventListener('popstate',function(){
  if(UPLOADING||opActive())navTo(location.href,true);else location.reload();
+});
+/* switching to Game Manager mid-upload would reload and kill the transfer: confirm first, then cancel/clean up before leaving */
+document.addEventListener('click',function(e){
+ if(e.defaultPrevented||e.button!==0||e.ctrlKey||e.metaKey||e.shiftKey||e.altKey)return;
+ if(!(UPLOADING||Q.some(function(t){return t.state!=='done'})))return;
+ let a=e.target&&e.target.closest?e.target.closest('a'):null;if(!a)return;
+ let h=a.getAttribute('href')||'';
+ if(h.indexOf('/library')!==0)return;
+ e.preventDefault();
+ if(!window.confirm('Files are uploading; switching to Game Manager will interrupt the current transfer.\\nInterrupt the transfer and leave?'))return;
+ doCancelAll(a.href);
+});
+window.addEventListener('beforeunload',function(ev){
+ if(UPLOADING||Q.some(function(t){return t.state!=='done'})){ev.preventDefault();ev.returnValue='';return '';}
 });
 function collectDrop(dt){
  let items=dt.items?[...dt.items]:[],entries=[],plain=[];
@@ -5776,6 +5811,8 @@ def render_index(root_key, rel, entries, msg="", app=False):
                .replace("@@ADDRS@@", addr_html)
                .replace("@@SHARE@@", "" if app else share_html)
                .replace("@@LANGSW@@", lang_sw)
+               .replace("@@HOMEHREF@@", "/?root=%s&p=" % urllib.parse.quote(root_key))
+               .replace("@@LIBLINK@@", "/library?root=%s" % urllib.parse.quote(root_key))
                .replace("@@BKBTNS@@", bk_btns)
                .replace("@@ROOTJS@@", json.dumps(root_key))
                .replace("@@PATHJS@@", json.dumps(rel))
@@ -5783,7 +5820,7 @@ def render_index(root_key, rel, entries, msg="", app=False):
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
-    server_version = "BananaFileManager/2.5.1"
+    server_version = "BananaFileManager/2.6"
     # 读超时：客户端宣称的长度比实际发的多时，别把线程吊死在那里
     timeout = 120
 
@@ -6278,6 +6315,74 @@ class Handler(http.server.BaseHTTPRequestHandler):
         root_key = (q.get("root") or ["card1"])[0]
         rel = (q.get("p") or [""])[0]
 
+        # ---------- 游戏库（ROM 库助手，原型）：页面 + 掌机现状只读扫描 ----------
+        if u.path in ("/library", "/library/"):
+            if _libpage is None:
+                return self.send_error(404, "library module missing")
+            if root_path(root_key) is None:
+                for _k, _lz, _le, _p in ROOTS:
+                    if os.path.isdir(_p):
+                        root_key = _k
+                        break
+            try:
+                body = _libpage.render_library(root_key, cur_lang(), ROOTS).encode("utf-8")
+            except Exception as e:
+                return self.send_error(500, "library render failed: %s" % e)
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+
+        if u.path == "/api/library/target":
+            if _libpage is None:
+                return self._json({"ok": False, "error": "library module missing"}, 404)
+            base = root_path(root_key)
+            if base is None:
+                return self._json({"ok": False, "error": T("这张卡没有插入",
+                                                          "that card is not inserted")}, 404)
+            try:
+                res = _libpage.scan_target(base)
+            except Exception as e:
+                return self._json({"ok": False, "error": str(e)}, 500)
+            res["ok"] = True
+            res["root"] = root_key
+            return self._json(res)
+
+        if u.path == "/api/library/thumb":
+            # 游戏库「掌机已有 ROM」封面预览：只读、只放行 roms/ 下的图片
+            rp = (rel or "").lstrip("/")
+            ext = os.path.splitext(rp)[1].lower()
+            ctypes = {".png": "image/png", ".jpg": "image/jpeg",
+                      ".jpeg": "image/jpeg", ".webp": "image/webp"}
+            if not rp.startswith("roms/") or ext not in ctypes or ".." in rp.split("/"):
+                return self.send_error(404, "Not found")
+            p = real_path(root_key, rp)
+            if not p or not os.path.isfile(p):
+                return self.send_error(404, "Not found")
+            try:
+                with open(p, "rb") as f:
+                    data = f.read()
+            except OSError:
+                return self.send_error(404, "Not found")
+            # 卡上的封面常出现扩展名与实际格式不一致（.png 实为 JPEG 等），按内容嗅探
+            if data[:8] == b"\x89PNG\r\n\x1a\n":
+                ctype = "image/png"
+            elif data[:3] == b"\xff\xd8\xff":
+                ctype = "image/jpeg"
+            elif data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+                ctype = "image/webp"
+            else:
+                ctype = ctypes[ext]
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Cache-Control", "private, no-store")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
+
         if u.path == "/logout":
             cookie = self.headers.get("Cookie", "")
             for part in cookie.split(";"):
@@ -6660,18 +6765,19 @@ def daemonize():
 
 
 def make_certificate():
-    """首次启动时生成自签证书到 data/cert，包里就不带私钥了。
-
-    BananaOS 里带着 openssl；没有它的机器只跑明文端口，那本来就是局域网里更快的
-    一个。返回证书是否就位。
+    """首次启动时把证书放到 data/cert：优先沿用旧安装/包内 cert/ 随附的自签证书，
+    都没有且系统有 openssl 时再现生成一份。返回证书是否就位。
     """
     if os.path.exists(CERT) and os.path.exists(KEY):
         return True
-    # 老安装（/data/BananaFileManager）升级到 Store 包时状态目录搬到了 data/，
-    # 把已有的证书带过来，否则没有 openssl 的机器会丢掉 8443。
-    legacy = "/data/BananaFileManager/cert"
-    try:
-        if os.path.abspath(legacy) != os.path.abspath(CERT_DIR):
+    # 老安装（/data/BananaFileManager）升级到 Store 包时状态目录搬到了 data/；
+    # 没有 openssl 的机器（如 RG DS Plus）本机生不了证书：依次找旧安装目录和
+    # 包目录（同目录 cert/）里现成的证书带过来，避免 data/cert 一丢 8443 就没了。
+    legacy_dirs = ["/data/BananaFileManager/cert", os.path.join(SELF_DIR, "cert")]
+    for legacy in legacy_dirs:
+        try:
+            if os.path.abspath(legacy) == os.path.abspath(CERT_DIR):
+                continue
             lc, lk = os.path.join(legacy, "cert.pem"), os.path.join(legacy, "key.pem")
             if os.path.exists(lc) and os.path.exists(lk):
                 os.makedirs(CERT_DIR, exist_ok=True)
@@ -6680,13 +6786,14 @@ def make_certificate():
                 print(T("[cert] 沿用旧安装的证书: %s",
                         "[cert] reused the certificate from the older install: %s")
                       % legacy, flush=True)
-    except Exception:
-        traceback.print_exc()
-        for p in (CERT, KEY):
-            try:
-                os.remove(p)
-            except OSError:
-                pass
+                break
+        except Exception:
+            traceback.print_exc()
+            for p in (CERT, KEY):
+                try:
+                    os.remove(p)
+                except OSError:
+                    pass
     if os.path.exists(CERT) and os.path.exists(KEY):
         return True
     openssl = shutil.which("openssl")

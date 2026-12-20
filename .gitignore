@@ -10,3 +10,6 @@ __pycache__/
 
 # build output of tools/make-store-package.py
 dist/
+
+# WorkBuddy canvas metadata (not part of the project)
+*.miora

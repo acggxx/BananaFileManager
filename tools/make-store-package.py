@@ -11,8 +11,9 @@ store/catalog.json, so the two have to agree:
 
     "asset": "BananaFileManager-{version}-aarch64.zip"
 
-No certificate: the certificate is made on the handheld's first start (see
-make_certificate() in BananaFileManager.py).
+Ships the bundled self-signed certificate (BananaFileManager/cert/) in cert/
+so HTTPS (8443) works even on machines without openssl (RG DS Plus etc.); on
+first start make_certificate() copies it to data/cert/ and keeps using it.
 """
 import os
 import stat
@@ -25,6 +26,7 @@ PKG = "BananaFileManager"
 
 FILES = [
     ("BananaFileManager/BananaFileManager.py", PKG + "/BananaFileManager.py", 0o644),
+    ("BananaFileManager/library.py", PKG + "/library.py", 0o644),
     ("BananaFileManager/menu.py", PKG + "/menu.py", 0o644),
     ("BananaFileManager/start.sh", PKG + "/start.sh", 0o755),
     ("BananaFileManager/stop.sh", PKG + "/stop.sh", 0o755),
@@ -32,6 +34,8 @@ FILES = [
     ("store/README.md", PKG + "/README.md", 0o644),
     ("BananaFileManager/images/BananaFileManager.png", PKG + "/images/icon-256.png", 0o644),
     ("BananaFileManager/fonts/PixelifySans-Medium.ttf", PKG + "/fonts/PixelifySans-Medium.ttf", 0o644),
+    ("BananaFileManager/cert/cert.pem", PKG + "/cert/cert.pem", 0o644),
+    ("BananaFileManager/cert/key.pem", PKG + "/cert/key.pem", 0o600),
 ]
 # The bundled PySDL2 (pure Python, system libSDL2 is on the image) goes along
 # so the Store's copy has its own menu even without PortMaster installed.

@@ -27,6 +27,7 @@ PKG = "BananaFileManager"
 FILES = [
     ("BananaFileManager/BananaFileManager.py", PKG + "/BananaFileManager.py", 0o644),
     ("BananaFileManager/library.py", PKG + "/library.py", 0o644),
+    ("BananaFileManager/awake.py", PKG + "/awake.py", 0o644),
     ("BananaFileManager/menu.py", PKG + "/menu.py", 0o644),
     ("BananaFileManager/start.sh", PKG + "/start.sh", 0o755),
     ("BananaFileManager/stop.sh", PKG + "/stop.sh", 0o755),

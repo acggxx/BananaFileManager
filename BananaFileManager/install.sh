@@ -1,11 +1,11 @@
 #!/bin/sh
 # BananaFileManager 一键安装（在掌机上以 root 运行）
-#   tar xzf BananaFileManager-2.5.tar.gz -C /data
+#   tar xzf BananaFileManager-2.7.tar.gz -C /data
 #   sh /data/BananaFileManager/install.sh
 # 会自动安装到 /data/BananaFileManager、装好 Ports 入口和图标、然后启动服务。
 #
 # One-shot installer (run as root on the handheld):
-#   tar xzf BananaFileManager-2.5.tar.gz -C /data
+#   tar xzf BananaFileManager-2.7.tar.gz -C /data
 #   sh /data/BananaFileManager/install.sh
 # Installs to /data/BananaFileManager, adds the Ports entry and icon, starts the server.
 set -e

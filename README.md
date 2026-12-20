@@ -81,7 +81,7 @@ https://<掌机IP>:8443/    自签 TLS，首次点「高级 → 继续访问」
 - **多选批量**：勾选多行（或表头总开关）后一次 ZIP 打包下载 / 复制 / 移动 / 删除
 - **整目录打包下载**：文件夹点「⬇ 下载」流式打成 ZIP64 传回，不占掌机临时空间，支持大于 4 GB
 - **一键备份 / 导入配置**：按卡打包 roms（可按机种勾选）、金手指、着色器、store 与存档相关目录（saves、states、nds-saves、save-backups、save-vault 等）为 zip；导入时「选择导入」先在本机浏览器解析 zip 目录，按分组 / 条目勾选后上传恢复，「全部导入」不读取压缩包、直接上传整包解压恢复全部内容
-- **防休眠**：右上角「☕ 防休眠」在 `https://` 下用 Wake Lock 阻止设备空闲熄屏，10 分钟无操作自动关闭；掌机菜单 **Y 键**为主机端防休眠
+- **防休眠**：右上角「☕ 防休眠」同时保活掌机主机（服务端写 `/run/banana/transfer.pid`，合盖也不断连），并在 `https://` 下用 Wake Lock 阻止这台设备空闲熄屏 / 锁屏，10 分钟无操作或传输自动关闭；掌机菜单 **Y 键**为主机端防休眠
 - **深色主题**：「🌙 深色 / ☀️ 浅色」一键切换并记住
 - **手机 / 触屏界面**：窗口窄于 760 px 时列表变为卡片，按钮加大，底部固定操作条
 - **语言**：右上角 🌐 切换中文 / English，记在当前浏览器；默认跟随系统语言（`/data/banana/settings.conf` 的 `language=`，其次 `$LANG`），`BFM_LANG=zh|en` 可强制指定
@@ -99,7 +99,7 @@ https://<掌机IP>:8443/    自签 TLS，首次点「高级 → 继续访问」
 
 - 每次打开菜单都会**自动开启服务**（未运行先自动拉起），**A 键**启动 / 停止服务，**Y 键**开关主机端防休眠，**B 键**退出
 - **双屏（RG DS / RG DS Plus）**：上屏显示服务状态、全部 IP 地址、扫码直达二维码、按键提示，右上角显示掌机电量（百分比 + 电池图标，充电时电池内叠金色闪电并变绿，充满变绿，≤15% 变红）；下屏是触摸 **HUD** —— 空闲显示时钟，上传或机内复制 / 移动时实时显示操作类型、文件名、百分比、进度条、大小、速度、剩余时间、第几项，触摸即可暂停 / 继续 / 取消（取消点两下确认）
-- 防休眠与网页版一致：开启时弹窗提醒，10 分钟无操作或无传输自动关闭（传输中续期），服务停止 / 退出菜单时释放
+- 防休眠与网页版一致：开启时弹窗提醒，10 分钟无操作或无传输自动关闭（传输中续期），服务停止 / 退出菜单时释放；开启期间由 `awake.py` 暂存 `game.pid` 并把 `/run/banana/transfer.pid` 指向服务进程，合盖也不再断连
 - 中文界面品牌为「香蕉全能管理器」，下屏署名为「Power by acggxx」；界面语言跟随系统语言（找不到中文字体时自动英文）
 
 ## 截图
@@ -134,7 +134,7 @@ python3 BananaFileManager.py   # 或前台直接运行
 **方式三：直接放根目录包**
 
 ```sh
-python3 tools/make-local-package.py 2.6
+python3 tools/make-local-package.py 2.7
 ```
 
 解压出来是一个 `BananaFileManager/` 文件夹（含 `libs/`、`fonts/`、证书、Ports 入口），整个丢到 `/data` 下即可 `sh start.sh`，无需安装。
@@ -142,10 +142,10 @@ python3 tools/make-local-package.py 2.6
 **方式四：Store 包**
 
 ```sh
-python3 tools/make-store-package.py 2.6
+python3 tools/make-store-package.py 2.7
 ```
 
-输出 `dist/BananaFileManager-2.6-aarch64.zip`：服务器 + `library.py` + `menu.py`（内置 PySDL2 与字体）+ `launch.sh` / `start.sh` / `stop.sh` + `VERSION` + 256 px 图标，并随包附带自签证书（`cert/`）。首次启动会把证书复制到 `data/cert`，掌机没有 `openssl` 也能直接使用 HTTPS（8443）；读不到证书时只监听 8080，菜单与启停脚本仍能正确识别服务状态。
+输出 `dist/BananaFileManager-2.7-aarch64.zip`：服务器 + `library.py` + `awake.py` + `menu.py`（内置 PySDL2 与字体）+ `launch.sh` / `start.sh` / `stop.sh` + `VERSION` + 256 px 图标，并随包附带自签证书（`cert/`）。首次启动会把证书复制到 `data/cert`，掌机没有 `openssl` 也能直接使用 HTTPS（8443）；读不到证书时只监听 8080，菜单与启停脚本仍能正确识别服务状态。
 
 ## 使用
 
@@ -157,7 +157,7 @@ python3 tools/make-store-package.py 2.6
 - **复制 / 移动**：每行「复制」「移动」→ 打开目标文件夹 →「📋 粘贴」
 - **语言**：右上角 🌐 切换中文 / English，立即生效并记在浏览器里
 - **停止**：`sh /data/BananaFileManager/stop.sh`
-- **服务版本**：HTTP 响应头 `Server: BananaFileManager/2.6`
+- **服务版本**：HTTP 响应头 `Server: BananaFileManager/2.7`
 
 ## 安全
 
@@ -203,6 +203,7 @@ docs/screenshots/           中英文界面截图
 
 ## 更新记录
 
+- **2.7** — 修复开启防休眠后合盖仍断连：新增主机端防休眠模块 `awake.py`，开启防休眠时暂存本应用的 `/run/banana/game.pid` 并把 `/run/banana/transfer.pid` 指向运行中的服务进程，bananad 不再在合盖时休眠 / 暂停服务；关闭、到期或退出时自动还原；网页防休眠同时通知服务端保活（`/api/awake`，10 分钟无操作 / 传输自动关），`https://` 下仍叠加浏览器 Wake Lock，掌机 Y 键与网页开关共用同一套保护
 - **2.6** — 新增「游戏管理」：页头「📁 文件管理 / 🎮 游戏管理」两个标签；22 平台识别（新增 Nintendo 3DS 与 PlayStation 2）及天马 / ES-DE / SaveDeck 封面匹配与刮削；「本地 ROM 对比 / 掌机已有 ROM」两种模式；选 ROM 文件夹自动扫描封面、多文件夹累加、子文件夹勾选弹窗、拖入多个文件夹；平台筛选、可点击的汇总徽章、列表 / 封面墙、封面大小（默认封面形状 / 正方形 / 长方形）、手动封面、失败重试、同名冲突提示、仅删封面或删 ROM 与封面、清除 ROM 传输列表；传输中切换标签 / 换卡 / 切语言二次确认并清理断点；中文品牌改名「香蕉全能管理器」，掌机下屏署名「Power by acggxx」；修复 HTTPS 证书丢失问题，证书随商店包附带并在首次启动时自动恢复
 - **2.5.1** — 按 BananaOS I1 规范重做像素图标（蓝色文件夹 + 金黄 `BFM` 点阵字，透明背景）；掌机上屏标题栏右侧显示版本号
 - **2.5** — 掌机上屏右上角显示电量（百分比 + 电池图标，充电变绿、低电变红）；打开菜单自动开启服务；机内复制 / 移动支持暂停 / 继续 / 取消、切目录保留浮窗、刷新自动接续、速度与剩余时间；掌机下屏 HUD 实时显示机内复制 / 移动进度；卡1 / 卡2 切换保留当前相对目录；一键备份配置 / 一键导入配置（选择导入 / 全部导入）；上传进度弹窗加宽并固定高度，上传文件夹 / 多文件整批成功才提示完成；网页与掌机 HUD 双向响应提速（心跳 200ms、浮窗 250ms）；整批百分比按总大小计算
@@ -310,7 +311,7 @@ Picking a ROM folder automatically scans cover media inside it (Tianma `media/`,
 - **Multi-select batch**: tick rows (or the header box) to download as one ZIP, copy, move or delete in one go
 - **Folder download**: clicking "⬇ Download" on a folder streams a ZIP64 archive to the browser without using temporary space on the card, works past 4 GB
 - **One-click backup / restore**: packs roms (per system), cheats, shaders, store and save-related folders (saves, states, nds-saves, save-backups, save-vault, …) of a chosen card into a zip; on restore, "Selective" reads the zip in the browser first and lets you tick groups / items before uploading, while "All" does not read the zip at all and uploads it whole to extract everything
-- **Sleep guard**: "☕ Sleep guard" in the top-right uses Wake Lock under `https://` to keep the device awake, and turns off after 10 minutes without activity; **Y** in the handheld menu toggles the host-side guard
+- **Sleep guard**: "☕ Sleep guard" in the top-right keeps the handheld awake too (the server writes `/run/banana/transfer.pid`, so closing the lid stays connected) and uses Wake Lock under `https://` to keep this device from sleeping or locking, turning off after 10 minutes without activity or transfers; **Y** in the handheld menu toggles the host-side guard
 - **Dark theme**: "🌙 Dark / ☀️ Light" toggle, remembered
 - **Phone / touch UI**: below 760 px the list turns into cards with larger buttons and a fixed bottom action bar
 - **Language**: 🌐 in the top-right switches Chinese / English for the current browser; defaults to the system language (`language=` in `/data/banana/settings.conf`, then `$LANG`); `BFM_LANG=zh|en` forces one
@@ -328,7 +329,7 @@ After installing the Ports entry (or installing from the Store), **Ports → Ban
 
 - **The server starts automatically every time the menu opens** (started first if it was off); **A** starts / stops the server, **Y** toggles the host-side sleep guard, **B** exits
 - **Dual screen (RG DS / RG DS Plus)**: the top screen shows the server state, every IP address, a scannable QR code, key hints and the battery level in the top-right corner (percent + battery icon; while charging a gold bolt sits inside the icon and it turns green, full is green, ≤15% is red); the bottom touch screen is a **HUD** — a clock while idle, and during uploads or on-device copy / move it shows the operation, file name, percent, progress bar, size, speed, ETA and item number, with touch buttons to pause / resume / cancel (cancel needs a two-tap confirm)
-- The sleep guard matches the web page: a popup when enabled, auto-off after 10 minutes without activity or transfers (transfers keep it alive), released when the server stops or the menu exits
+- The sleep guard matches the web page: a popup when enabled, auto-off after 10 minutes without activity or transfers (transfers keep it alive), released when the server stops or the menu exits; while active, `awake.py` stashes `game.pid` and points `/run/banana/transfer.pid` at the server process so closing the lid no longer disconnects
 - The Chinese UI uses a localized brand name (Banana All-in-One Manager) and shows the credit "Power by acggxx" on the bottom screen; the menu follows the system language and falls back to English when no CJK font is found
 
 ## Screenshots
@@ -363,7 +364,7 @@ python3 BananaFileManager.py   # or run in the foreground
 **Option 3: drop-in folder package**
 
 ```sh
-python3 tools/make-local-package.py 2.6
+python3 tools/make-local-package.py 2.7
 ```
 
 Unzip it, put the `BananaFileManager/` folder (with `libs/`, `fonts/`, the certificate and the Ports entry) under `/data` and run `sh start.sh`. Nothing to install.
@@ -371,10 +372,10 @@ Unzip it, put the `BananaFileManager/` folder (with `libs/`, `fonts/`, the certi
 **Option 4: Store package**
 
 ```sh
-python3 tools/make-store-package.py 2.6
+python3 tools/make-store-package.py 2.7
 ```
 
-Outputs `dist/BananaFileManager-2.6-aarch64.zip`: the server, `library.py`, `menu.py` (bundled PySDL2 and font), `launch.sh` / `start.sh` / `stop.sh`, `VERSION`, the 256 px icon, and the bundled self-signed certificate under `cert/`. On first start the certificate is copied to `data/cert`, so HTTPS (8443) works even on devices without `openssl`; without a certificate only 8080 is served, and the menu and start/stop scripts still detect the server state correctly.
+Outputs `dist/BananaFileManager-2.7-aarch64.zip`: the server, `library.py`, `awake.py`, `menu.py` (bundled PySDL2 and font), `launch.sh` / `start.sh` / `stop.sh`, `VERSION`, the 256 px icon, and the bundled self-signed certificate under `cert/`. On first start the certificate is copied to `data/cert`, so HTTPS (8443) works even on devices without `openssl`; without a certificate only 8080 is served, and the menu and start/stop scripts still detect the server state correctly.
 
 ## Use
 
@@ -386,7 +387,7 @@ Open the page and you get the file list — there is no login page. You can also
 - **Copy / move**: Copy or Move on a row → open the target folder → "📋 Paste"
 - **Language**: 🌐 in the top-right switches Chinese / English instantly and is remembered in the browser
 - **Stop**: `sh /data/BananaFileManager/stop.sh`
-- **Server version**: HTTP header `Server: BananaFileManager/2.6`
+- **Server version**: HTTP header `Server: BananaFileManager/2.7`
 
 ## Security
 
@@ -432,6 +433,7 @@ docs/screenshots/           Chinese and English UI screenshots
 
 ## Changelog
 
+- **2.7** — fixes disconnects when the lid is closed with the sleep guard on: a new host-side guard module `awake.py` stashes this app's `/run/banana/game.pid` and points `/run/banana/transfer.pid` at the live server process, so bananad no longer sleeps / SIGSTOPs the server on lid close; everything is restored on release, expiry or exit. The web sleep guard now also heartbeats the server (`/api/awake`, auto-off after 10 minutes without uploads or file activity) and still layers browser Wake Lock on `https://`; the handheld Y key and the web button share the same guard
 - **2.6** — adds the **Game Manager**: **📁 Files** and **🎮 Game Manager** tabs in the header; 22-platform recognition (adds Nintendo 3DS and PlayStation 2) and Tianma / ES-DE / SaveDeck cover matching and scraping; "local ROM compare" and "on-card ROMs" modes; auto-scan of covers when picking a ROM folder; multi-folder accumulation, subfolder picker dialog and dragging in several folders; platform filter, clickable summary chips, list / cover-wall views, cover size (Default shape / Square / Rectangle), manual covers, retry failed, duplicate-name warnings, delete covers only or ROM + covers, clear ROM list; leave-page confirmation that cleans up chunks when switching tabs / cards / language mid-transfer; localized Chinese brand name and the "Power by acggxx" bottom-screen credit; fixes HTTPS certificate loss — the certificate ships in the Store package and is restored automatically on first start
 - **2.5.1** — rebuilt the pixel icon to the BananaOS I1 spec (blue folder with gold `BFM` pixel lettering, transparent background); version number shown on the top-screen title bar
 - **2.5** — battery level in the top-right of the handheld top screen (percent + battery icon, green while charging, red when low); server auto-starts when the menu opens; on-device copy / move supports pause / resume / cancel, keeps the popup across folders and reattaches after refresh, adds speed and ETA; handheld bottom HUD shows live on-device copy / move progress; switching Card 1 / Card 2 keeps the current relative folder; one-click backup / restore (Selective / All); wider upload popup with fixed height, "Transfer complete" only after the whole folder / batch succeeds; faster web ↔ handheld HUD sync (200 ms heartbeats, 250 ms popup polling); batch percentage computed from the total size

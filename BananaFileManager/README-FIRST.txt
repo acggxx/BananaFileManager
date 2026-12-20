@@ -1,4 +1,4 @@
-BananaFileManager 2.5 —— 直接放根目录版（中英双语）
+BananaFileManager 2.7 —— 直接放根目录版（中英双语）
 =====================================================
 
 这个压缩包解压后原样放进掌机存储卡的数据分区根目录（就是能看到 roms/ 目录的那一层，
@@ -39,6 +39,15 @@ certificate once). No login by default. The UI follows the system language;
 the 🌐 button in the page header switches Chinese / English at any time.
 The server is turned on automatically each time the menu opens.
 In the menu: A = start/stop the server, Y = sleep guard on/off, B = exit.
+
+2.7 新增：修复开防休眠合盖后仍断连
+--------------------------------------------
+  * 新增主机端防休眠模块 awake.py：开启防休眠（掌机菜单 Y 键或网页右上角
+    「☕ 防休眠」）时，把本应用的 /run/banana/game.pid 暂存到标记文件，
+    并把 /run/banana/transfer.pid 指向正在运行的服务进程，bananad 不再在
+    合盖时休眠 / 暂停服务；关闭防休眠、到期或退出菜单时自动还原。
+  * 网页防休眠同时通知服务端保活（/api/awake，10 分钟无操作或传输自动关闭），
+    https:// 下仍叠加浏览器 Wake Lock；掌机 Y 键与网页开关共用同一套保护。
 
 2.5 新增：实机修复机内复制 / 移动体验（含切卡回到该卡上次目录）
 ------------------------------------------------------------------

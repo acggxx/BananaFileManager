@@ -1,20 +1,5 @@
 #!/usr/bin/env python3
-"""Build the package the BananaOS Store downloads.
-
-    python3 tools/make-store-package.py 2.5
-
-Writes dist/BananaFileManager-<version>-aarch64.zip: one root folder
-(BananaFileManager/) holding the server, the on-device SDL2 menu (menu.py plus
-the bundled PySDL2 and Pixelify font), its launchers (launch.sh/start.sh/stop.sh),
-VERSION and the 256 px icon. The name is the `asset` in BananaLinux's
-store/catalog.json, so the two have to agree:
-
-    "asset": "BananaFileManager-{version}-aarch64.zip"
-
-Ships the bundled self-signed certificate (BananaFileManager/cert/) in cert/
-so HTTPS (8443) works even on machines without openssl (RG DS Plus etc.); on
-first start make_certificate() copies it to data/cert/ and keeps using it.
-"""
+"""Build BananaFileManager-<version>-aarch64.zip (BananaOS Store package)."""
 import os
 import stat
 import sys
@@ -26,34 +11,40 @@ PKG = "BananaFileManager"
 
 FILES = [
     ("BananaFileManager/BananaFileManager.py", PKG + "/BananaFileManager.py", 0o644),
+    ("BananaFileManager/i18n.py", PKG + "/i18n.py", 0o644),
     ("BananaFileManager/library.py", PKG + "/library.py", 0o644),
+    ("BananaFileManager/store.py", PKG + "/store.py", 0o644),
+    ("BananaFileManager/store-catalog/catalog.json", PKG + "/store-catalog/catalog.json", 0o644),
+    ("BananaFileManager/themes.py", PKG + "/themes.py", 0o644),
     ("BananaFileManager/awake.py", PKG + "/awake.py", 0o644),
+    ("BananaFileManager/media.py", PKG + "/media.py", 0o644),
+    ("BananaFileManager/media_index.json.gz", PKG + "/media_index.json.gz", 0o644),
+    ("BananaFileManager/media_online.py", PKG + "/media_online.py", 0o644),
     ("BananaFileManager/menu.py", PKG + "/menu.py", 0o644),
     ("BananaFileManager/start.sh", PKG + "/start.sh", 0o755),
     ("BananaFileManager/stop.sh", PKG + "/stop.sh", 0o755),
     ("store/launch.sh", PKG + "/launch.sh", 0o755),
     ("store/README.md", PKG + "/README.md", 0o644),
     ("BananaFileManager/images/BananaFileManager.png", PKG + "/images/icon-256.png", 0o644),
+    ("BananaFileManager/images/BananaFileManager.png", PKG + "/images/BananaFileManager.png", 0o644),
     ("BananaFileManager/fonts/PixelifySans-Medium.ttf", PKG + "/fonts/PixelifySans-Medium.ttf", 0o644),
     ("BananaFileManager/cert/cert.pem", PKG + "/cert/cert.pem", 0o644),
     ("BananaFileManager/cert/key.pem", PKG + "/cert/key.pem", 0o600),
 ]
-# The bundled PySDL2 (pure Python, system libSDL2 is on the image) goes along
-# so the Store's copy has its own menu even without PortMaster installed.
+for f in sorted(os.listdir(os.path.join(ROOT_DIR, "BananaFileManager", "default-theme"))):
+    if f.lower().endswith(".zip"):
+        FILES.append(("BananaFileManager/default-theme/" + f, PKG + "/default-theme/" + f, 0o644))
 for dp, _, fs in os.walk(os.path.join(ROOT_DIR, "BananaFileManager", "libs", "sdl2")):
     for f in sorted(fs):
         if f.endswith(".py"):
             src = os.path.join(dp, f)
-            FILES.append((os.path.relpath(src, ROOT_DIR).replace(os.sep, "/"),
-                          PKG + "/libs/sdl2/" + os.path.relpath(os.path.join(dp, f),
-                                                               os.path.join(ROOT_DIR, "BananaFileManager", "libs", "sdl2")).replace(os.sep, "/"),
-                          0o644))
+            rel = os.path.relpath(src, ROOT_DIR).replace(os.sep, "/")
+            dst = rel  # BananaFileManager/libs/sdl2/...
+            FILES.append((rel, dst, 0o644))
 
 
 def main():
-    version = sys.argv[1] if len(sys.argv) > 1 else ""
-    if not version:
-        raise SystemExit("usage: make-store-package.py <version>   e.g. 2.5")
+    version = sys.argv[1] if len(sys.argv) > 1 else "3.0"
     out_dir = os.path.join(ROOT_DIR, "dist")
     os.makedirs(out_dir, exist_ok=True)
     out = os.path.join(out_dir, "BananaFileManager-%s-aarch64.zip" % version)
@@ -64,16 +55,17 @@ def main():
                 continue
             seen.add(name)
             path = os.path.join(ROOT_DIR, src)
-            info = zipfile.ZipInfo(name, date_time=(2026, 12, 12, 0, 0, 0))
+            if not os.path.isfile(path):
+                raise SystemExit("missing file for store package: " + src)
+            info = zipfile.ZipInfo(name, date_time=(2026, 12, 27, 0, 0, 0))
             info.external_attr = (stat.S_IFREG | mode) << 16
             info.compress_type = zipfile.ZIP_DEFLATED
             with open(path, "rb") as f:
                 z.writestr(info, f.read())
-        info = zipfile.ZipInfo(PKG + "/VERSION", date_time=(2026, 12, 12, 0, 0, 0))
+        info = zipfile.ZipInfo(PKG + "/VERSION", date_time=(2026, 12, 27, 0, 0, 0))
         info.external_attr = (stat.S_IFREG | 0o644) << 16
         z.writestr(info, version + "\n")
-    size = os.path.getsize(out)
-    print("%s  %d bytes" % (os.path.relpath(out, ROOT_DIR), size))
+    print("%s  %d bytes" % (os.path.relpath(out, ROOT_DIR), os.path.getsize(out)))
 
 
 if __name__ == "__main__":

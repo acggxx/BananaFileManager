@@ -12,14 +12,25 @@ BFM 3.5 同步 CFM 1.1.0 的 **USB 有线直连与上传提速/自适应控速**
 - **上传提速与自适应控速**：写入句柄复用减少 exFAT 每块 close 元数据刷盘卡顿；前端分片由 4MB 加大到 8MB 降低往返空档损耗；按系统脏页水位自适应临时收油与快速回血（分卡自学习甜点位：按物理卡独立记忆上限并持久化，干净期自动向上探测（不被 26 封顶，最高探至 64），持续高脏页时温和回调（地板 16，不因单次 GC 棘轮锁死））。
 - **速度显示平滑**：网页与下屏速度统一为 8 秒滑动窗口。
 
-**BananaFileManager 3.0** — 掌机上的网页文件管理器，功能对齐 CFM 1.0.26，商店管理改为上游 BananaLinux 仓库直连（不使用镜像），支持中文与 English 双语切换。
+## BFM 3.5 What's New (2026-12-29 / English)
+
+BFM 3.5 brings all **USB wired RNDIS connectivity and upload pacing / adaptive speed control** capabilities from CFM 1.1.x into BananaFileManager, with full **Chinese & English UI and on-device menu support**:
+
+- **Self-contained USB wired link (RNDIS)**: Bundled `usb_net/` kernel modules and lightweight DHCP script load only at runtime (`insmod` + configfs in RAM) — **never modifies `/lib`, `/usr/lib`, the kernel image, or device tree**. Plug in USB and your PC sees a network card at `http://10.7.0.1:8080/`. Toggle from the web banner button, bottom-screen touch menu, or gamepad/keyboard **X** button.
+- **Auto Dropbear SSH + One-Click Copy**: Enabling USB automatically starts Dropbear SSH on port **22** (runtime-only, system configs untouched). The web banner shows `ssh root@10.7.0.1`, host IP, and port with one-click copy buttons (with `execCommand` fallback for non-HTTPS contexts). The bottom-screen menu also displays SSH connection info.
+- **Automatic Wi-Fi / USB page switching**: Clicking "Enable USB" from a Wi-Fi page redirects to `http://10.7.0.1:8080/`; turning USB off redirects back to your current Wi-Fi address so the page never gets stuck on an unreachable `10.7.0.1`.
+- **Faster uploads & self-learning adaptive pacing**: Persistent file-handle reuse avoids repeated exFAT metadata flushes; upload chunks increased from 4 MB to 8 MB. Speed adapts to memory dirty-page levels (Dirty + Writeback in `/proc/meminfo`), featuring **per-card self-learning sweet-spot limits**: each physical TF card learns and remembers its own ceiling (`data/adaptive_pace.json`), automatically probing upward on clean writes (not capped at 26 MB/s, up to 64 MiB/s) and gently backing off under sustained dirty-page pressure (floor 16 MiB/s) without ratcheting down permanently after a single GC stall. High-end TF cards are no longer throttled by a fixed target, and budget cards are protected from cache blowouts.
+- **Consistent 8-second speed window**: Fixed a sample-pruning bug (`_xfer_clean` kept only 3.2 s) so both the bottom-screen HUD and the web transfer overlay now report the true 8-second rolling average speed.
+- **Direct upstream store**: Store catalog and downloads remain **direct-only from `BananaLinux/BananaLinux`** (no mirrors), with release tag/asset naming aligned to upstream store rules (`v3.5`).
+
+**BananaFileManager 3.5** — 掌机上的网页文件管理器，商店管理直连上游 BananaLinux 仓库（不使用镜像），内置自包含 USB 有线直连与分卡自学习甜点位自适应控速，支持中文与 English 双语切换。
 
 A dual-screen handheld web file manager for BananaOS (RG DS / RG DS Plus).
-Feature parity with **CFM 1.0.26**, **bilingual Chinese / English** UI (follows BananaOS system language with a `🌐` switch on every page), and a **Store Manager that pulls the BananaLinux catalog and downloads directly from upstream `BananaLinux/BananaLinux` (`Bananalinux/BananaLinux`, `main`) with no mirrors**.
+Feature parity with **CFM 1.0.26** (plus USB wired RNDIS and self-learning adaptive upload pacing from **CFM 1.1.x**), **bilingual Chinese / English** UI (follows BananaOS system language with a `🌐` switch on every page), and a **Store Manager that pulls the BananaLinux catalog and downloads directly from upstream `BananaLinux/BananaLinux` (`Bananalinux/BananaLinux`, `main`) with no mirrors**.
 
-## Highlights (v3.0)
+## Highlights
 
-- **File Manager**: browse both cards, drag-and-drop / folder upload with 4 MB resumable chunks, download single files or ZIP-packed folders, multi-select, rubber-band selection, right-click menu, rename, copy/move/cut/paste, text editor with Markdown preview, backup & one-click restore.
+- **File Manager**: browse both cards, drag-and-drop / folder upload with 8 MB resumable chunks, download single files or ZIP-packed folders, multi-select, rubber-band selection, right-click menu, rename, copy/move/cut/paste, text editor with Markdown preview, backup & one-click restore.
 - **Game Library (游戏管理)**: local ROM & cover comparison with Pegasus / ES-DE / SaveDeck assets, match covers from local assets, online cover scraping, manage existing ROMs and covers on the card.
 - **Store Manager (商店管理)**: upstream `BananaLinux/BananaLinux` catalog & GitHub Releases **direct connection only** (no `gh-proxy`/`jsDelivr`/`ghfast` mirrors), bundled upstream catalog snapshot for offline fallback, local app / Ports ZIP import with progress, hide/uninstall/reinstall store apps without touching app `data/`. Uses its own CLI working directory so the built-in Store cache is never polluted.
 - **Theme Manager (主题管理)** and **Asset Scraper (素材刮削)**.
@@ -28,8 +39,8 @@ Feature parity with **CFM 1.0.26**, **bilingual Chinese / English** UI (follows 
 
 ## Two ways to install
 
-1. **Store package** (`BananaFileManager-3.0-aarch64.zip`): installed by BananaOS Store (`rocknixds-store`); top-level folder `BananaFileManager/`, keeps `data/` on updates.
-2. **Drop-in package** (`BananaFileManager-3.0-rootdir.zip`): extract into `/data`, then run `sh /data/BananaFileManager/install.sh` once to install the Ports entry and start the service.
+1. **Store package** (`BananaFileManager-3.5-aarch64.zip`): installed by BananaOS Store (`rocknixds-store`); top-level folder `BananaFileManager/`, keeps `data/` on updates.
+2. **Drop-in package** (`BananaFileManager-3.5-rootdir.zip`): extract into `/data`, then run `sh /data/BananaFileManager/install.sh` once to install the Ports entry and start the service.
 
 ## Ports
 

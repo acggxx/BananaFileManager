@@ -99,7 +99,7 @@ PASSWORD = ""
 MAX_UPLOAD = 4 * 1024 * 1024 * 1024  # 4 GB
 CHUNK_MAX = 16 * 1024 * 1024        # 单个分片上限（前端用 4MB）
 CHUNK_READ = 256 * 1024             # 分片写盘时的读块大小
-APP_VERSION = "3.0"              # 版本号：与 menu.py VERSION / README / 发布包一致
+APP_VERSION = "3.5"              # 版本号：与 menu.py VERSION / README / 发布包一致
 
 # ---------- 文本文件在线打开 / 编辑 / 保存（txt / md / 配置等） ----------
 TEXT_EXTS = {
@@ -233,14 +233,14 @@ class TransferCanceled(Exception):
 
 def _xfer_clean(s, now):
     pts = s.get("samples") or []
-    cut = now - 3.2
+    cut = now - 8.5   # 与 _xfer_speed 及网页浮窗 8 秒窗口一致（留 0.5s 余量防边界丢样本）
     while len(pts) > 2 and pts[0][0] < cut:
         pts.pop(0)
     s["samples"] = pts
 
 
 def _xfer_track(s, have, now=None):
-    """更新会话进度：have 变多就记一个采样点（3 秒窗口算平均速度）。"""
+    """更新会话进度：have 变多就记一个采样点（8 秒窗口算平均速度）。"""
     now = time.time() if now is None else now
     have = max(0, int(have))
     if have < s.get("have", 0):
@@ -254,7 +254,7 @@ def _xfer_track(s, have, now=None):
 
 
 def _xfer_speed(s, now):
-    pts = [p for p in (s.get("samples") or []) if now - p[0] <= 3.2]
+    pts = [p for p in (s.get("samples") or []) if now - p[0] <= 8.0]
     if len(pts) >= 2:
         dt = pts[-1][0] - pts[0][0]
         db = pts[-1][1] - pts[0][1]
@@ -787,6 +787,216 @@ def _part_size(path):
         return 0
 
 
+# 自适应上传控速：按物理设备号分卡自动学习甜点位（令牌桶匀速 + Dirty 水位反馈 + 甜点位自学习）
+# 每张卡独立记忆 cap（长期甜点位上限）：连续干净自动向上探测（好卡不被 26 封顶），
+# 仅在 30s 内多次持续受压时才温和下调 cap（地板 16MB/s），避免单次 GC 尖峰导致棘轮锁死。
+UP_PACE_INIT_BPS = 26 * 1024 * 1024      # 首次见到新卡的起始甜点位 26 MiB/s
+UP_PACE_MIN_BPS = 14 * 1024 * 1024       # 瞬时 rate 极端过载时的绝对硬底 14 MiB/s
+UP_PACE_CAP_FLOOR_BPS = 16 * 1024 * 1024 # 学习上限 cap 的最低地板 16 MiB/s（绝不锁到十几以下）
+UP_PACE_MAX_BPS = 64 * 1024 * 1024       # 自动上探的最高探测天花板 64 MiB/s
+_UP_ADAPT = {}
+_UP_ADAPT_LOCK = threading.Lock()
+_UP_ADAPT_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "adaptive_pace.json")
+_UP_ADAPT_SAVED = {"t": 0.0}
+_UP_ADAPT_LOG = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "adaptive_pace.log")
+
+
+def _up_adapt_log(msg):
+    try:
+        if os.path.isfile(_UP_ADAPT_LOG) and os.path.getsize(_UP_ADAPT_LOG) > 65536:
+            with open(_UP_ADAPT_LOG, "rb") as _rf:
+                _rf.seek(-32768, os.SEEK_END)
+                _keep = _rf.read()
+            with open(_UP_ADAPT_LOG, "wb") as _wf:
+                _wf.write(_keep)
+        with open(_UP_ADAPT_LOG, "a", encoding="utf-8") as _f:
+            _f.write("%.1f %s\n" % (time.time(), msg))
+    except Exception:
+        pass
+
+
+def _up_adapt_load_saved():
+    try:
+        if os.path.isfile(_UP_ADAPT_FILE):
+            import json as _json
+            with open(_UP_ADAPT_FILE, encoding="utf-8") as _f:
+                d = _json.load(_f)
+            return d if isinstance(d, dict) else {}
+    except Exception:
+        pass
+    return {}
+
+
+def _up_adapt_saved_cap_mb(dev):
+    """读取该物理设备上次学到的甜点位上限（兼容旧的纯数值格式）。"""
+    try:
+        v = _up_adapt_load_saved().get(dev)
+        if isinstance(v, dict):
+            v = v.get("cap")
+        if isinstance(v, (int, float)) and v > 0:
+            mb = float(v)
+            return max(16.0, min(64.0, mb))
+    except Exception:
+        pass
+    return None
+
+
+def _up_adapt_save_locked(now, force=False):
+    if not force and now - _UP_ADAPT_SAVED["t"] < 10.0:
+        return
+    _UP_ADAPT_SAVED["t"] = now
+    try:
+        import json as _json
+        data = {}
+        for k, a in _UP_ADAPT.items():
+            data[k] = {"cap": round(a["cap"] / 1048576.0, 1)}
+        tmp = _UP_ADAPT_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as _f:
+            _json.dump(data, _f)
+        os.replace(tmp, _UP_ADAPT_FILE)
+    except Exception:
+        pass
+
+
+def _read_dirty_mb():
+    try:
+        with open("/proc/meminfo", encoding="utf-8") as _f:
+            for _ln in _f:
+                if _ln.startswith("Dirty:"):
+                    return int(_ln.split()[1]) / 1024.0
+    except Exception:
+        pass
+    return 0.0
+
+
+def _up_dev_key(path):
+    try:
+        st = os.stat(path)
+        return "%d:%d" % (os.major(st.st_dev), os.minor(st.st_dev))
+    except Exception:
+        return "default"
+
+
+def _up_adapt_pace(part, n, w_dt):
+    """分卡甜点位自学习令牌桶控速：rate 随脏页瞬时收油/快速回血，cap 按卡体质长期自学习。"""
+    MB = 1048576.0
+    dev = _up_dev_key(part)
+    now = time.monotonic()
+    sleep_s = 0.0
+    force_save = False
+    with _UP_ADAPT_LOCK:
+        a = _UP_ADAPT.get(dev)
+        if a is None:
+            saved_mb = _up_adapt_saved_cap_mb(dev)
+            cap0 = (saved_mb * MB) if saved_mb else UP_PACE_INIT_BPS
+            a = {"rate": cap0, "cap": cap0, "tokens": cap0 * 0.25, "last_t": now,
+                 "last_decide": now, "over_cnt": 0, "cuts": [], "clean_since": None,
+                 "last_cap_t": now}
+            _UP_ADAPT[dev] = a
+            _up_adapt_log("init dev=%s start=%.1f cap=%.1f (auto sweet-spot)" % (dev, a["rate"] / MB, a["cap"] / MB))
+        if now - a["last_decide"] >= 1.0:
+            rate_old = a["rate"]
+            dirty_mb = _read_dirty_mb()
+            # 1) 全区间比例调速（无死区）：脏页越高收油越强，干净时回血到 cap
+            if dirty_mb > 115.0:
+                a["rate"] = max(UP_PACE_MIN_BPS, a["rate"] * 0.80)
+            elif dirty_mb > 95.0:
+                a["rate"] = max(UP_PACE_MIN_BPS, a["rate"] * 0.94)
+            elif dirty_mb > 62.0:
+                a["rate"] = max(UP_PACE_CAP_FLOOR_BPS, a["rate"] * 0.985)
+            elif dirty_mb < 42.0:
+                if a["rate"] < a["cap"]:
+                    a["rate"] = min(a["cap"], a["rate"] + 2.5 * MB)
+
+            # 2) 维护最近 12s 窗口的 (时间, rate, dirty) 样本
+            a.setdefault("win", []).append((now, a["rate"] / MB, dirty_mb))
+            a["win"] = [w for w in a["win"] if now - w[0] <= 12.5]
+
+            # 3) 每 12s 根据窗口平均脏页水位学习甜点位上限 cap（目标水位带 35~55MB）
+            win_span = (now - a["win"][0][0]) if a.get("win") else 0.0
+            if win_span >= 10.0 and now - a["last_cap_t"] >= 12.0:
+                avg_dirty = sum(w[2] for w in a["win"]) / len(a["win"])
+                avg_rate = sum(w[1] for w in a["win"]) / len(a["win"])
+                high_secs = sum(1 for w in a["win"] if w[2] > 80.0)
+                old_cap = a["cap"]
+                if avg_dirty < 32.0 and high_secs == 0 and a["cap"] < UP_PACE_MAX_BPS:
+                    # 窗口持续低脏页且无高水位 -> 有富余，向上探测甜点位
+                    a["cap"] = min(UP_PACE_MAX_BPS, a["cap"] + 2.0 * MB)
+                    a["rate"] = min(a["cap"], max(a["rate"], a["cap"] - 1.0 * MB))
+                elif avg_dirty > 55.0 or (avg_dirty > 45.0 and high_secs >= 5):
+                    # 窗口脏页持续偏高 -> cap 高于卡体质，温和下调到略超窗口均速
+                    a["cap"] = max(UP_PACE_CAP_FLOOR_BPS, min(a["cap"] - 1.2 * MB, max(avg_rate * 1.06, a["rate"] * 1.03)))
+                if abs(a["cap"] - old_cap) > 0.01 * MB:
+                    a["last_cap_t"] = now
+                    a["win"] = []
+                    force_save = True
+                    _up_adapt_log("cap-learn dev=%s cap=%.1f->%.1fMB/s avg_dirty=%.0fMB high_secs=%d" %
+                                  (dev, old_cap / MB, a["cap"] / MB, avg_dirty, high_secs))
+                    if a["rate"] > a["cap"]:
+                        a["rate"] = a["cap"]
+
+            if abs(a["rate"] - rate_old) > 0.05 * MB:
+                _up_adapt_log("dev=%s rate=%.1f cap=%.1f dirty=%.0fMB" % (dev, a["rate"] / MB, a["cap"] / MB, dirty_mb))
+            a["last_decide"] = now
+            _up_adapt_save_locked(now, force=force_save)
+
+        dt = now - a["last_t"]
+        if dt > 5.0:
+            dt = 0.0
+        a["last_t"] = now
+        bucket_cap = max(6 * MB, a["rate"] * 0.35)
+        a["tokens"] = min(bucket_cap, a["tokens"] + dt * a["rate"])
+        a["tokens"] -= n
+        if a["tokens"] < 0:
+            sleep_s = -a["tokens"] / a["rate"]
+    if sleep_s > 0:
+        time.sleep(sleep_s if sleep_s < 0.4 else 0.4)
+
+
+_UP_HANDLES = {}
+_UP_HANDLES_LOCK = threading.Lock()
+
+
+def _up_handle_close(part):
+    with _UP_HANDLES_LOCK:
+        rec = _UP_HANDLES.pop(part, None)
+    if rec is not None:
+        try:
+            rec["f"].flush()
+            rec["f"].close()
+        except Exception:
+            pass
+
+
+def _up_handle_get(part):
+    now = time.time()
+    with _UP_HANDLES_LOCK:
+        # 惰性回收超过 120 秒未活动的句柄，避免客户端异常断开残留
+        for k, r in list(_UP_HANDLES.items()):
+            if now - r.get("ts", now) > 120:
+                _UP_HANDLES.pop(k, None)
+                try:
+                    r["f"].close()
+                except Exception:
+                    pass
+        rec = _UP_HANDLES.get(part)
+        if rec is not None:
+            cur_sz = _part_size(part)
+            if cur_sz == rec.get("pos"):
+                rec["ts"] = now
+                return rec
+            # 外部文件大小变了（如重传/截断），关掉旧句柄重开
+            _UP_HANDLES.pop(part, None)
+            try:
+                rec["f"].close()
+            except Exception:
+                pass
+        f = open(part, "ab", buffering=512 * 1024)
+        rec = {"f": f, "pos": _part_size(part), "ts": now}
+        _UP_HANDLES[part] = rec
+        return rec
+
+
 def up_begin(dest_dir, name, size, mode="replace", resume=False):
     """开一个分片上传会话：确定最终文件名，必要时保留已有 .part 继续写。
 
@@ -804,6 +1014,7 @@ def up_begin(dest_dir, name, size, mode="replace", resume=False):
         name = actual
         dest = os.path.join(dest_dir, name)
     part = dest + ".part"
+    _up_handle_close(part)
     have = _part_size(part)
     # 只有「续传」并且已有分片不大于总长时才接着写，否则从头开始
     if resume and have <= size:
@@ -816,28 +1027,41 @@ def up_begin(dest_dir, name, size, mode="replace", resume=False):
 
 
 def up_chunk(part, fp, length, off, on_progress=None):
-    """把这一片追加到 .part。返回实际写入后的字节数。
+    """把这一片追加到 .part（复用句柄，不在每个 8MB 分片后 close）。
 
-    on_progress(have, got) 每读到一块就回调一次（HUD 实时进度/速度）；
-    返回 False 时抛 UploadCanceled（掌机 HUD 点了取消）。
+    exFAT 在 close() 时会同步刷文件元数据，逐块开关句柄会把吞吐从 20MB/s 拖垮到 6MB/s
+    并引起周期性卡顿；句柄在整文件传完、取消或异常时再关闭。
     """
     if _part_size(part) != off:
+        _up_handle_close(part)
         return _part_size(part), False
     got = 0
     reader = getattr(fp, "read1", None) or fp.read
-    with open(part, "ab") as f:
+    rec = _up_handle_get(part)
+    f = rec["f"]
+    try:
         remain = length
         while remain > 0:
-            d = reader(min(CHUNK_READ, remain))
+            d = reader(min(512 * 1024, remain))
             if not d:
                 break
+            _w0 = time.monotonic()
             f.write(d)
-            got += len(d)
-            remain -= len(d)
+            _wdt = time.monotonic() - _w0
+            n = len(d)
+            got += n
+            rec["pos"] += n
+            rec["ts"] = time.time()
+            remain -= n
+            # 自适应控速：按物理卡持续写速动态调整目标速率
+            _up_adapt_pace(part, n, _wdt)
             if on_progress is not None and on_progress(off + got, got) is False:
-                f.flush()
+                _up_handle_close(part)
                 raise UploadCanceled()
         f.flush()
+    except Exception:
+        _up_handle_close(part)
+        raise
     return off + got, got == length
 
 
@@ -2265,11 +2489,29 @@ html.dark #txbox #txview a{color:#7fb2e5}
 html.dark main>table tr{background:#1a212a;border-bottom-color:#242e3a}
 html.dark main>table tr.up{background:#1e2631}
 html.dark main>table tr.picked{background:#1d2c3d}
+.usbbar{margin:8px 0 10px;border-radius:10px;padding:10px 14px;border:1px solid #3c4766;background:#1d2334;color:#dce4ff;font-size:14px;line-height:1.5}
+.usbbar b{font-weight:700}
+.usbbar.usb{background:linear-gradient(90deg,#103b36,#172d34);border-color:#2dd4bf;color:#d5fffa}
+.usbbar.ready{background:linear-gradient(90deg,#1b2d4a,#1d2334);border-color:#60a5fa}
+.usbbar.off{background:#1d2334;border-color:#37415c;color:#aab4d4}
+.usbbar .urow{display:flex;flex-wrap:wrap;align-items:center;gap:10px}
+.usbbar .ubadge{display:inline-block;padding:2px 9px;border-radius:999px;font-size:12px;font-weight:700;background:#2dd4bf;color:#062b28}
+.usbbar .wbadge{display:inline-block;padding:2px 9px;border-radius:999px;font-size:12px;font-weight:700;background:#334155;color:#e2e8f0}
+.usbbar button,.usbbar a.ubtn{cursor:pointer;border-radius:8px;padding:5px 12px;font-size:13px;font-weight:600;border:1px solid #60a5fa;background:#2563eb;color:#fff;text-decoration:none;display:inline-block}
+.usbbar button.sec,.usbbar a.ubtn.sec{background:transparent;color:#9fb3d9;border-color:#4b587c}
+.usbbar a.ulink{color:#0f766e;text-decoration:underline;font-weight:600} html.dark .usbbar a.ulink{color:#5eead4}
+html:not(.dark) .usbbar{background:#f1f5f9;color:#1e293b;border-color:#cbd5e1}
+html:not(.dark) .usbbar.usb{background:#ecfdf5;color:#065f46;border-color:#34d399}
+html:not(.dark) .usbbar.ready{background:#eff6ff;color:#1e40af;border-color:#93c5fd}
+html:not(.dark) .usbbar.off{background:#f8fafc;color:#475569;border-color:#cbd5e1}
+html:not(.dark) .usbbar .wbadge{background:#e2e8f0;color:#334155}
+html:not(.dark) .usbbar button.sec,html:not(.dark) .usbbar a.ubtn.sec{color:#334155;border-color:#94a3b8}
 </style></head><body>
 <header><h1>🍌 香蕉全能管理器</h1><nav class="tabs"><span class="libtag">📁 文件管理</span><a class="root" href="@@LIBLINK@@" title="游戏管理">🎮 游戏管理</a><a class="root" href="@@STORELINK@@" title="商店管理">🛒 商店管理</a><a class="root" href="@@THEMELINK@@" title="主题管理">🎨 主题管理</a></nav><span class="sp"></span><span class="hver" title="BananaFileManager v@@VERSION@@ · Power by acggxx">v@@VERSION@@ · Power by acggxx</span><button id="wk" class="wk"
  onclick="awakeToggle()" title="掌机与网页联动的防休眠开关：可选 10 / 20 / 30 分钟或 不限时倒计时">☕ 防休眠：关</button><button
  id="th" class="wk" onclick="themeToggle()" title="深色 / 浅色主题切换">🌙 深色</button>@@LANGSW@@</header>
 <main>
+<div id="usbbar" class="usbbar off"><div class="urow"><span class="wbadge">USB 状态检测中…</span><span style="font-size:12px;opacity:.8">支持 Wi-Fi + USB 有线高速传输</span></div></div>
 @@SHARE@@
 <div class="bar roots2">@@ROOTS2@@</div>
 <div class="crumb">@@CRUMBS@@</div>
@@ -3052,7 +3294,7 @@ function cfAbort(){if(CFRES)CFRES('skip');doCancelAll()}
 
 /* ---------- 分片上传：一片 4MB，断开后能从断点接着传 ---------- */
 let Q=[],RUN=null,SEQ=1,CURX=null,CURCTX=null,UPLOADING=false,SUM=null,HELD=false;
-const CHUNK=4*1024*1024;
+const CHUNK=8*1024*1024;
 function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){
  return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]})}
 function dirOf(sub,BASE){return sub?(BASE?BASE+'/'+sub:sub):BASE}
@@ -3278,18 +3520,18 @@ function makeCtx(t){
  ctx.start=function(){
   ctx.hist=[];ctx.lastMove=Date.now();
   ctx.tick=setInterval(function(){
-   let now=Date.now(),cur=ctx.cur();
-   ctx.hist.push([now,cur]);
-   while(ctx.hist.length>2&&now-ctx.hist[0][0]>2400)ctx.hist.shift();
+   let now=Date.now(),cur=ctx.cur(),diskCur=taskBytes(t);
+   ctx.hist.push([now,diskCur]);
+   while(ctx.hist.length>2&&now-ctx.hist[0][0]>8000)ctx.hist.shift();
    let dt=(now-ctx.hist[0][0])/1000;
-   if(dt>1.0){
-    /* 用 2.4 秒的窗口算速度，再让显示值每次最多变 8%，避免数字乱跳 */
-    let v=(cur-ctx.hist[0][1])/dt;if(v<0)v=0;
-    if(ctx.spd<=0||v>ctx.spd*1.08||(v<ctx.spd*0.85&&now-ctx.lastMove>3000))ctx.spd=v}
+   if(dt>=0.5){
+    /* 按服务端已确认落盘字节算 8 秒窗口均速（与掌机 HUD 8s 窗口一致），抗单次 GC 尖峰跳水 */
+    let v=(diskCur-ctx.hist[0][1])/dt;if(v<0)v=0;
+    ctx.spd=v}
    upUI({pct:t.total?cur/t.total*100:0,
         size:fmt(cur)+' / '+fmt(t.total),
         spd:ctx.spd>1024?fmt(ctx.spd)+'/s':'—',
-        eta:ctx.spd>1024?('剩余约 '+Math.ceil((t.total-cur)/ctx.spd)+' 秒'):''});
+        eta:ctx.spd>1024?('剩余约 '+Math.ceil(Math.max(0,t.total-taskBytes(t))/ctx.spd)+' 秒'):''});
   },500)};
  return ctx}
 function runTask(t){
@@ -4099,6 +4341,165 @@ renderTheme();
 awInit();
 rsMaybe();
 opAttach();
+</script>
+<script>
+(function(){
+ var USBBAR=document.getElementById('usbbar');
+ if(!USBBAR)return;
+ var curQ=window.location.search||'';
+ var autoTarget=null, lastWifiUrl='', pollSeq=0;
+ try{lastWifiUrl=sessionStorage.getItem('bfm_wifi_url')||''}catch(e){}
+ function findWifiUrl(){
+  if(lastWifiUrl)return lastWifiUrl;
+  try{
+   var sh=document.querySelector('.share');
+   if(sh){
+    var all=sh.getElementsByTagName('*');
+    for(var i=0;i<all.length;i++){
+     var tx=(all[i].textContent||'').trim();
+     if(tx.indexOf('http://')===0&&tx.slice(-5)===':8080/'&&tx.indexOf('://10.7.0.')<0){lastWifiUrl=tx;return lastWifiUrl}
+    }
+   }
+  }catch(e){}
+  return lastWifiUrl;
+ }
+ function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,function(ch){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]})}
+ function withQuery(base){return base?base+(curQ||''):base}
+ function jumpWifi(){
+  var wu=findWifiUrl();
+  if(wu){
+   var target=withQuery(wu);
+   /* 防止在本就打开的 Wi-Fi 页面自刷新死循环 */
+   if(location.origin!==new URL(wu).origin){window.location.href=target;return true}
+  }
+  return false;
+ }
+ function usbAction(on){
+  autoTarget=on;
+  var mySeq=++pollSeq;
+  USBBAR.className='usbbar ready';
+  USBBAR.innerHTML='<div class="urow"><span class="wbadge">USB 切换中</span><b>正在'+(on?'开启':'关闭')+' USB 有线连接，请稍候（约 3~6 秒）…</b></div>';
+  if(!on){
+   /* 关闭 USB 前先把当前 Wi-Fi 地址和待关闭意图持久化到 sessionStorage，防止跳转后丢失关闭指令 */
+   try{sessionStorage.setItem('bfm_pending_usb_off','1')}catch(e){}
+   fetch('/api/usb?on=0',{cache:'no-store'}).then(function(r){return r.json()}).then(function(j){
+    if(j&&j.wifi_url){lastWifiUrl=j.wifi_url;try{sessionStorage.setItem('bfm_wifi_url',lastWifiUrl)}catch(e){}}
+    /* 后端延迟 0.6s 才真正关闭 USB；此处收到确认即跳转到 Wi-Fi 地址，不再轮询已断开的 USB 链路 */
+    setTimeout(function(){
+     try{sessionStorage.removeItem('bfm_pending_usb_off')}catch(e){}
+     if(!jumpWifi()){autoTarget=null;pollUsb()}
+    }, 800);
+   }).catch(function(){
+    /* 即便响应丢失，也跳到活着的 Wi-Fi 地址，由新页面补发关闭指令 */
+    setTimeout(function(){if(!jumpWifi()){autoTarget=null;pollUsb()}}, 1500);
+   });
+   return;
+  }
+  fetch('/api/usb?on=1',{cache:'no-store'}).then(function(r){return r.json()}).then(function(j){
+   if(j&&j.wifi_url)lastWifiUrl=j.wifi_url;
+   setTimeout(pollUsb,1500);
+  }).catch(function(){setTimeout(pollUsb,2000)});
+  /* 开启兜底：12 秒后若仍未自动跳转则恢复横幅可操作状态 */
+  setTimeout(function(){
+   if(autoTarget===true&&mySeq===pollSeq){
+    autoTarget=null;pollUsb();
+   }
+  }, 12000);
+ }
+ window.__usbToggle=usbAction;
+ function pollUsb(){
+  fetch('/api/usb',{cache:'no-store'}).then(function(r){return r.json()}).then(function(j){
+   if(!j){return}
+   if(j.wifi_url){lastWifiUrl=j.wifi_url;try{sessionStorage.setItem('bfm_wifi_url',lastWifiUrl)}catch(e){}}
+   /* If we landed on Wi-Fi after clicking close on the USB page, ensure the off command is executed on a live link */
+   try{
+    if(sessionStorage.getItem('bfm_pending_usb_off')==='1'){
+     sessionStorage.removeItem('bfm_pending_usb_off');
+     if(j.enabled){
+      fetch('/api/usb?on=0',{cache:'no-store'}).then(function(){setTimeout(pollUsb,1500)}).catch(function(){});
+     }
+    }
+   }catch(e){}
+   var wifiLink=j.wifi_url?'<a class="ulink" href="'+esc(withQuery(j.wifi_url))+'">'+esc(j.wifi_url)+'</a>':'';
+   if(autoTarget!==null&&!j.switching){
+    if(autoTarget===true&&j.enabled&&j.channel!=='usb'&&j.usb_url){
+     autoTarget=null;
+     USBBAR.className='usbbar usb';
+     USBBAR.innerHTML='<div class="urow"><span class="ubadge">USB 已开启</span><b>正在跳转到 USB 有线高速地址…</b></div>';
+     window.location.href=withQuery(j.usb_url);
+     return;
+    }
+    if(autoTarget===false&&!j.enabled){
+     autoTarget=null;
+     if(j.channel==='usb'&&j.wifi_url){
+      USBBAR.className='usbbar ready';
+      USBBAR.innerHTML='<div class="urow"><span class="wbadge">USB 已关闭</span><b>USB 有线已关闭，正在切回 Wi-Fi 无线地址…</b></div>';
+      window.location.href=withQuery(j.wifi_url);
+      return;
+     }
+    }
+   }
+   if(j.switching){
+    USBBAR.className='usbbar ready';
+    USBBAR.innerHTML='<div class="urow"><span class="wbadge">USB 切换中</span><b>正在'+(j.target_on?'开启':'关闭')+' USB 有线连接…</b></div>';
+    return;
+   }
+   var sshIp = j.ssh_ip || j.usb_ip || '10.7.0.1';
+   var wifiIp = (j.wifi_ips && j.wifi_ips.length) ? j.wifi_ips[0] : '';
+   function sshLine(ip, tag){
+    if(!ip) return '';
+    var port = j.ssh_port || 22;
+    var cmd = 'ssh root@' + ip;
+    var okBadge = j.ssh_ready ? '<b style="color:#0d9488">已开启</b>' : '<b style="color:#d97706">未监听</b>';
+    return '<div style="margin-top:6px;font-size:12px;display:flex;flex-wrap:wrap;align-items:center;gap:8px">'+
+     '<span>SSH 直连（'+esc(tag)+'）：'+okBadge+'</span>'+
+     '<span style="font-family:monospace">'+esc(cmd)+'</span>'+
+     '<span style="opacity:.85">地址 <b>'+esc(ip)+'</b> · 端口 <b>'+esc(port)+'</b></span>'+
+     '<button class="sec" style="padding:2px 8px;font-size:12px" data-cp="'+esc(cmd)+'" onclick="__copySsh(this)">复制命令</button>'+
+     '<button class="sec" style="padding:2px 8px;font-size:12px" data-cp="'+esc(ip)+'" onclick="__copySsh(this)">复制地址</button>'+
+     '<button class="sec" style="padding:2px 8px;font-size:12px" data-cp="'+esc(port)+'" onclick="__copySsh(this)">复制端口</button></div>';
+   }
+   if(j.channel==='usb'){
+    autoTarget=null;
+    USBBAR.className='usbbar usb';
+    USBBAR.innerHTML='<div class="urow"><span class="ubadge">⚡ USB 有线已连接</span><b>高速有线直连模式（免 Wi-Fi · 电脑端零程序）</b></div>'+
+     '<div style="margin-top:6px;font-size:13px">当前正通过 USB 数据线访问，无线与有线双轨并行。Wi-Fi 备用地址：'+wifiLink+
+     ' &nbsp;<button class="sec" onclick="__usbToggle(false)" title="关闭 USB 有线并自动切回 Wi-Fi 无线地址">关闭 USB（切回 Wi-Fi）</button></div>'+
+     sshLine(sshIp, 'USB 有线');
+   }else if(j.enabled){
+    USBBAR.className='usbbar ready';
+    USBBAR.innerHTML='<div class="urow"><span class="wbadge">📶 Wi-Fi 无线连接</span><b>USB 有线已就绪（双轨同时在线）</b>'+
+     '<a class="ubtn" href="'+esc(withQuery(j.usb_url))+'">⚡ 一键切到 USB 有线高速通道</a>'+
+     '<button class="sec" onclick="__usbToggle(false)">关闭 USB</button></div>'+
+     '<div style="margin-top:6px;font-size:12px;opacity:.85">当前地址走无线；点上方按钮走数据线直连（免 Wi-Fi，实测比 Wi-Fi 快约 6 倍）。有线地址：'+esc(j.usb_url)+'</div>'+
+     sshLine(sshIp, 'USB 有线');
+   }else{
+    autoTarget=null;
+    USBBAR.className='usbbar off';
+    USBBAR.innerHTML='<div class="urow"><span class="wbadge">📶 Wi-Fi 无线连接</span><b>USB 有线未开启</b>'+
+     '<button onclick="__usbToggle(true)">开启 USB 有线直连</button></div>'+
+     '<div style="margin-top:6px;font-size:12px;opacity:.85">开启后无需在电脑上运行任何 BAT/程序，浏览器直接访问有线地址即可高速传文件（掌机菜单按 X 键或点下屏触屏也可开关）。</div>'+
+     sshLine(wifiIp, 'Wi-Fi 无线');
+   }
+  }).catch(function(){});
+ }
+ window.__copySsh = function(btn){
+  var t = btn.getAttribute('data-cp') || btn.getAttribute('data-copy') || '';
+  function done(){var o=btn.getAttribute('data-orig')||btn.textContent; btn.setAttribute('data-orig',o); btn.textContent='已复制 ✓'; setTimeout(function(){btn.textContent=o},1500)}
+  function fallback(){
+   var ta=document.createElement('textarea'); ta.value=t; ta.style.position='fixed'; ta.style.top='0'; ta.style.left='0'; ta.style.opacity='0';
+   document.body.appendChild(ta); ta.focus(); ta.select();
+   var ok=false; try{ok=document.execCommand('copy')}catch(e){}
+   document.body.removeChild(ta); if(ok)done();
+   return ok;
+  }
+  if(navigator.clipboard && window.isSecureContext){
+   navigator.clipboard.writeText(t).then(done, function(){fallback()});
+  }else{ fallback() }
+ };
+ pollUsb();
+ setInterval(pollUsb,2500);
+})();
 </script></body></html>"""
 
 
@@ -4863,6 +5264,95 @@ def render_index(root_key, rel, entries, msg="", app=False):
                .replace("</body></html>", backup_ui_html() + "</body></html>"))
 
 
+USB_NET_IP = "10.7.0.1"
+_USB_SWITCH = {"busy": False, "target": None}
+_USB_IPS_CACHE = {"ts": 0.0, "ips": []}
+
+
+def _usb_net_dir():
+    return os.path.join(os.path.dirname(os.path.abspath(__file__)), "usb_net")
+
+
+def _usb_wifi_ips():
+    now = time.time()
+    if now - _USB_IPS_CACHE["ts"] < 3.0:
+        return list(_USB_IPS_CACHE["ips"])
+    out = []
+    try:
+        txt = subprocess.run(["ip", "-4", "addr"], capture_output=True, text=True, timeout=2).stdout
+        for line in txt.splitlines():
+            mm = re.search(r"inet\s+([0-9.]+)/", line)
+            if mm:
+                ip = mm.group(1)
+                if not ip.startswith(("127.", "10.7.0.", "169.254.")):
+                    out.append(ip)
+    except Exception:
+        pass
+    out = sorted(set(out))
+    _USB_IPS_CACHE["ts"] = now
+    _USB_IPS_CACHE["ips"] = out
+    return list(out)
+
+
+def _usb_base_status():
+    st = {"enabled": False, "net_up": False, "carrier": False,
+          "ifname": "usb0", "usb_ip": USB_NET_IP}
+    try:
+        g = "/sys/kernel/config/usb_gadget/banana_cfm_rndis"
+        udc = ""
+        if os.path.isfile(g + "/UDC"):
+            with open(g + "/UDC", encoding="utf-8") as f:
+                udc = f.read().strip()
+        st["enabled"] = bool(udc)
+        if os.path.isfile(g + "/functions/rndis.usb0/ifname"):
+            with open(g + "/functions/rndis.usb0/ifname", encoding="utf-8") as f:
+                st["ifname"] = f.read().strip() or "usb0"
+        ifn = st["ifname"]
+        with open("/sys/class/net/%s/operstate" % ifn, encoding="utf-8") as f:
+            st["net_up"] = f.read().strip() == "up"
+        with open("/sys/class/net/%s/carrier" % ifn, encoding="utf-8") as f:
+            st["carrier"] = f.read().strip() == "1"
+    except Exception:
+        pass
+    st["switching"] = bool(_USB_SWITCH["busy"])
+    st["ssh_ready"] = False
+    try:
+        for _pf in ("/proc/net/tcp", "/proc/net/tcp6"):
+            with open(_pf, encoding="utf-8") as _f:
+                for _ln in _f.readlines()[1:]:
+                    _p = _ln.split()
+                    if len(_p) > 3 and _p[1].endswith(":0016") and _p[3] == "0A":
+                        st["ssh_ready"] = True
+                        break
+            if st["ssh_ready"]:
+                break
+    except Exception:
+        pass
+    st["ssh_ip"] = USB_NET_IP
+    st["ssh_port"] = 22
+    st["usb_url"] = "http://%s:%d/" % (USB_NET_IP, HTTP_PORT)
+    wifi_ips = _usb_wifi_ips()
+    st["wifi_ips"] = wifi_ips
+    st["wifi_url"] = ("http://%s:%d/" % (wifi_ips[0], HTTP_PORT)) if wifi_ips else ""
+    return st
+
+
+def _usb_run_switch(target):
+    try:
+        sh = os.path.join(_usb_net_dir(), "usb_net.sh")
+        env = dict(os.environ)
+        env["APP_HTTP_PORT"] = str(HTTP_PORT)
+        if not env.get("CFM_DIR"):
+            env["CFM_DIR"] = os.environ.get("CFM_DIR") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
+        subprocess.run(["sh", sh, "start" if target else "stop"],
+                       capture_output=True, timeout=40, env=env)
+    except Exception as e:
+        sys.stderr.write("[usb] switch error: %s\n" % e)
+    finally:
+        _USB_SWITCH["busy"] = False
+        _USB_SWITCH["target"] = None
+
+
 # ---------- 防休眠：掌机菜单与网页端共享同一开关状态（awake.py，/run/banana/awake-holds/awake.json） ----------
 # 倒计时选项：10 / 20 / 30 分钟 / 不限时（0）；状态由两端共享，任意一端开关或改倒计时都会联动另一端。
 _AW_WEB_LOCK = threading.Lock()
@@ -5047,6 +5537,39 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)
+
+    def _api_usb(self, q):
+        try:
+            local_ip = self.connection.getsockname()[0]
+        except Exception:
+            local_ip = ""
+        st = _usb_base_status()
+        st["channel"] = "usb" if local_ip.startswith("10.7.0.") else "wifi"
+        st["client_local_ip"] = local_ip
+
+        wants = q.get("on")
+        if wants:
+            want_on = str(wants[0]).strip().lower() not in ("0", "false", "off", "no", "")
+            if _USB_SWITCH["busy"]:
+                st["target_on"] = _USB_SWITCH["target"]
+                return self._json(st)
+            if bool(st.get("enabled")) == want_on:
+                st["ok"] = True
+                st["changed"] = False
+                st["target_on"] = want_on
+                return self._json(st)
+            _USB_SWITCH["busy"] = True
+            _USB_SWITCH["target"] = want_on
+            # Delay slightly so this HTTP response flushes back to the browser before USB teardown
+            threading.Timer(0.6, _usb_run_switch, args=(want_on,)).start()
+            st["switching"] = True
+            st["target_on"] = want_on
+            st["ok"] = True
+            st["changed"] = True
+            return self._json(st)
+
+        st["ok"] = True
+        return self._json(st)
 
     def _api_backup_list(self, root_key, q):
         cat = backup_catalog(root_key, fresh=((q.get("fresh") or [""])[0] == "1"))
@@ -5245,6 +5768,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         q = self._begin()
         root_key = (q.get("root") or ["card1"])[0]
         rel = (q.get("p") or [""])[0]
+
+        if u.path == "/api/usb":
+            return self._api_usb(q)
 
         # ---------- 文本文件在线保存：POST /api/text/save?root=&p=，请求体 {"content","encoding"} ----------
         if u.path == "/api/text/save":
@@ -5581,6 +6107,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self.close_connection = True
                 return self._json({"ok": False, "error": "分片未收全", "have": have}, 409)
             if have >= size:
+                _up_handle_close(part)
                 try:
                     os.replace(part, dest)
                 except OSError as e:
@@ -5601,6 +6128,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         q = self._begin()
         root_key = (q.get("root") or ["card1"])[0]
         rel = (q.get("p") or [""])[0]
+
+        if u.path == "/api/usb":
+            return self._api_usb(q)
 
         # ---------- 防休眠共享开关：掌机菜单与网页端联动（10/20/30 分钟 / 不限时） ----------
         if u.path == "/api/awake":
@@ -6012,6 +6542,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if not name:
                 return self._json({"ok": False, "error": "文件名无效"}, 400)
             part = os.path.join(p, name + ".part")
+            _up_handle_close(part)
             removed = _part_size(part)
             try:
                 if os.path.exists(part):

@@ -43,6 +43,15 @@ for dp, _, fs in os.walk(os.path.join(ROOT_DIR, "BananaFileManager", "libs", "sd
             FILES.append((rel, dst, 0o644))
 
 
+def _add_usb_net_files():
+    FILES.append(("BananaFileManager/usb_net/usb_net.sh", PKG + "/usb_net/usb_net.sh", 0o755))
+    FILES.append(("BananaFileManager/usb_net/usb_dhcp.py", PKG + "/usb_net/usb_dhcp.py", 0o755))
+    for ko in ("libcomposite.ko", "u_ether.ko", "usb_f_rndis.ko"):
+        FILES.append(("BananaFileManager/usb_net/ko/" + ko, PKG + "/usb_net/ko/" + ko, 0o644))
+
+_add_usb_net_files()
+
+
 def main():
     version = sys.argv[1] if len(sys.argv) > 1 else "3.0"
     out_dir = os.path.join(ROOT_DIR, "dist")

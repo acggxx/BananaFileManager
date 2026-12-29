@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""BananaFileManager 3.0 bilingual engine (zh / en).
+"""BananaFileManager 3.5 bilingual engine (zh / en).
 Pure-Chinese source strings from BFM 3.0 are translated at the final HTML / JSON
 boundary in English mode, so data fields, file names, paths and JS logic stay intact.
 """
@@ -48,6 +48,36 @@ def has_cjk(s):
     return False
 
 EXACT = {
+ 'USB 状态检测中…': 'Checking USB status...',
+ '支持 Wi-Fi + USB 有线高速传输': 'Wi-Fi + USB wired high-speed transfer',
+ 'USB 切换中': 'Switching USB',
+ '正在': '',
+ '开启': 'Enable ',
+ '关闭': 'Disable ',
+ 'USB 有线连接，请稍候（约 3~6 秒）…': ' USB network, please wait...',
+ 'USB 有线连接…': ' USB network...',
+ 'USB 有线已连接': 'USB Wired Connected',
+ 'USB 已开启': 'USB Enabled',
+ '正在跳转到 USB 有线高速地址…': 'Switching to USB wired address...',
+ 'USB 已关闭': 'USB Disabled',
+ 'USB 有线已关闭，正在切回 Wi-Fi 无线地址…': 'USB disabled, switching back to Wi-Fi...',
+ '正在关闭': 'Disabling ',
+ '正在开启': 'Enabling ',
+ 'USB 有线已就绪（双轨同时在线）': 'USB wired ready (online alongside Wi-Fi)',
+ 'USB 有线未开启': 'USB wired is off',
+ '⚡ USB 有线已连接': '⚡ USB Wired Connected',
+ '📶 Wi-Fi 无线连接': '📶 Wi-Fi Connection',
+ '高速有线直连模式（免 Wi-Fi · 电脑端零程序）': 'High-speed wired direct link (no Wi-Fi, no PC app)',
+ '⚡ 一键切到 USB 有线高速通道': '⚡ Switch to USB wired',
+ '开启 USB 有线直连': 'Enable USB wired direct',
+ '关闭 USB（切回 Wi-Fi）': 'Turn off USB (back to Wi-Fi)',
+ '关闭 USB': 'Turn off USB',
+ '已复制 ✓': 'Copied ✓',
+ '复制命令': 'Copy command',
+ '复制地址': 'Copy IP',
+ '复制端口': 'Copy port',
+ '已开启': 'ON',
+ '未监听': 'OFF',
  " 个": " items",
  " 张": "",
  " 秒": " sec",

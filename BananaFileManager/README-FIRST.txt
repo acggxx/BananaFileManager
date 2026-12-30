@@ -1,4 +1,4 @@
-BananaFileManager 3.7 —— 放根目录包 / Drop-in /data package (中英双语 Bilingual)
+BananaFileManager 3.8 —— 放根目录包 / Drop-in /data package (中英双语 Bilingual)
 ====================================================
 
 中文说明

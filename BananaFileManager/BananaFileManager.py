@@ -99,7 +99,7 @@ PASSWORD = ""
 MAX_UPLOAD = 4 * 1024 * 1024 * 1024  # 4 GB
 CHUNK_MAX = 16 * 1024 * 1024        # 单个分片上限（前端用 4MB）
 CHUNK_READ = 256 * 1024             # 分片写盘时的读块大小
-APP_VERSION = "3.7"              # 版本号：与 menu.py VERSION / README / 发布包一致
+APP_VERSION = "3.8"              # 版本号：与 menu.py VERSION / README / 发布包一致
 
 # ---------- 文本文件在线打开 / 编辑 / 保存（txt / md / 配置等） ----------
 TEXT_EXTS = {
@@ -5369,7 +5369,6 @@ def render_index(root_key, rel, entries, msg="", app=False):
                .replace("@@LIBLINK@@", "/library?root=%s" % urllib.parse.quote(root_key))
                .replace("@@STORELINK@@", "/store?root=%s" % urllib.parse.quote(root_key))
                .replace("@@THEMELINK@@", "/themes?root=%s" % urllib.parse.quote(root_key))
-               .replace("@@MEDIALINK@@", "/media?root=%s" % urllib.parse.quote(root_key))
                .replace("@@BKBTNS@@", bk_btns)
                .replace("@@ROOTJS@@", json.dumps(root_key))
                .replace("@@PATHJS@@", json.dumps(rel))
@@ -6272,8 +6271,7 @@ def _bd_unify_subpage_html(text, tab, root_key):
         if tab_u:
             hdr, _n = re.subn(r'<a class="root" href="%s"[^>]*>(.*?)</a>' % re.escape(tab_u),
                               lambda mm: '<span class="libtag">%s</span>' % mm.group(1), hdr, count=1)
-        elif tab == "media":
-            hdr = hdr.replace("</nav>", '<span class="libtag">🖼 素材刮削</span></nav>', 1)
+            assert _n == 1
 
         extra_css = ('<style>header nav.tabs{display:flex;align-items:center;gap:12px;flex-wrap:wrap}'
                      'header nav.tabs .root,header nav.tabs .libtag{flex:0 0 auto;padding:5px 10px;font-size:13px;border-radius:5px;white-space:nowrap}'
@@ -6943,8 +6941,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self._json({"ok": True, "size": stt.st_size, "mtime": mt,
                                "encoding": enc if enc in TEXT_ENCODINGS else "utf-8"})
 
-        # ---------- 素材刮削：按勾选写入（apply）/ 启动在线刮削（scrape）；请求体 JSON ----------
-        if u.path in ("/api/media/apply", "/api/media/scrape", "/api/media/stop"):
+        # ---------- 自动刮削（游戏管理页内置）：启动（scrape）/ 停止（stop）；请求体 JSON ----------
+        if u.path in ("/api/media/scrape", "/api/media/stop"):
             if _mediapage is None:
                 return self._json({"ok": False, "error": "media module missing"}, 404)
             base = root_path(root_key)
@@ -6954,8 +6952,6 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 n = int(self.headers.get("Content-Length") or 0)
             except ValueError:
                 n = 0
-            if u.path == "/api/media/apply" and n <= 0:
-                return self._json({"ok": False, "error": "请求体为空"}, 400)
             if n > (1 << 20):
                 self.close_connection = True
                 return self._json({"ok": False, "error": "请求体太大（上限 1 MB）"}, 413)
@@ -7326,21 +7322,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self._json(_themepage.api(u.path, q))
 
         # ---------- 素材刮削：页面 + 接口（卡上素材包 → roms/<平台>/media/<槽位>） ----------
+        # 独立「素材刮削」页面已剥离：旧链接直接跳转到集成了自动刮削的「游戏管理」页
         if u.path in ("/media", "/media/"):
-            if _mediapage is None:
-                return self.send_error(404, "media module missing")
-            if root_path(root_key) is None:
-                for _k, _lz, _le, _p in ROOTS:
-                    if os.path.isdir(_p):
-                        root_key = _k
-                        break
-            try:
-                awjs = getattr(_themepage, "AW_JS", "") if _themepage is not None else ""
-                awin = getattr(_themepage, "AW_INIT", "awInit();\n") if _themepage is not None else ""
-                body = _bd_unify_subpage_html(_mediapage.render_page(root_key, ROOTS, awjs, awin), "media", root_key).encode("utf-8")
-            except Exception as e:
-                return self.send_error(500, "media render failed: %s" % e)
-            return self._html_bytes(body)
+            self.send_response(302)
+            self.send_header("Location", "/library?root=%s" % urllib.parse.quote(root_key))
+            self.send_header("Content-Length", "0")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
             return
 
         if u.path.startswith("/api/media/"):

@@ -10,7 +10,7 @@
 
 给掌机用的浏览器文件管理器与游戏管理台。同一个 Wi-Fi（或 USB 有线直连）下，电脑或手机的浏览器打开就能浏览、上传、下载、整理掌机里的文件；内置「游戏管理」（识别 22 个平台的 ROM 并匹配/刮削封面）、「商店管理」（直连上游 BananaLinux 仓库，不走镜像）、主题管理与素材刮削。文件服务后端基于纯 Python 3 标准库，跑在 BananaOS（Anbernic RG DS / RG DS Plus，RK3568）上；随包自带 SDL2 菜单运行库、字体与 USB 有线 RNDIS 模块，不修改系统目录或内核镜像。
 
-**3.5 版本**功能对齐 CFM 1.0.26 并同步 CFM 1.1.x 的 USB 有线直连与自适应上传控速，界面与下屏菜单均支持中文 / English 双语切换。
+**3.6 版本**在 3.5 基础上升级窄甜区水位自适应控速并新增网页「智能调速」开关，修复掌机菜单下屏 USB 有线按钮触摸点击问题，完整保留 CFM 1.1.x 的 USB 有线直连能力，界面与下屏菜单均支持中文 / English 双语切换。
 
 ```
 http://<掌机IP>:8080/      Wi-Fi 明文 HTTP，无证书提示，速度更快（推荐）
@@ -30,17 +30,18 @@ https://<掌机IP>:8443/    自签 TLS，首次点「高级 → 继续访问」
 - **掌机菜单**：SDL2 全屏菜单，双屏显示、二维码、电量、自动开服务、下屏实时传输 HUD、主机端防休眠
 - **界面**：中英双语（跟系统语言，网页 🌐 可随时切换）、深色主题、窄屏卡片布局
 
-## USB 有线直连与自适应控速（3.5）
+## USB 有线直连与自适应控速（3.6）
 
 - **自包含 RNDIS 网卡（`usb_net/`）**：包内自带 `libcomposite.ko`、`u_ether.ko`、`usb_f_rndis.ko` 内核模块与轻量 DHCP 脚本。所有模块只在开启时加载到内存（`insmod` + configfs），关闭时卸载，**绝不写入 `/lib`、`/usr/lib` 或修改内核镜像与设备树**，未装任何兼容层的其他 BananaOS 玩家拿到包即可直接用。
 - **开关方式**：网页顶部 USB 横幅按钮、掌机下屏菜单触摸按钮，或掌机手柄 / 键盘 **X 键**均可切换 USB 有线开关；横幅实时轮询状态，异常断连或切换失败有明确提示。
 - **自动 SSH 与一键复制**：开启 USB 后自动拉起 Dropbear SSH（端口 **22**，运行态启动，不改系统配置）；网页横幅显示 `ssh root@10.7.0.1`、IP 地址与端口号，各带「复制」按钮（兼容 `http://10.7.0.1` 非 HTTPS 环境的 `execCommand` 回退），下屏菜单同步显示 SSH 连接提示。
 - **Wi-Fi / USB 自动跳转**：在 Wi-Fi 地址的网页点开启 USB 后自动跳转到 `http://10.7.0.1:8080/`；在 USB 页面关闭 USB 时自动跳回当前 Wi-Fi 地址（`http://<Wi-Fi-IP>:8080/`），避免浏览器卡在打不开的 `10.7.0.1`。
 - **与 CFM 有线共存**：BFM 固定用 `8080`（HTTPS `8443`），CFM 用 `8081`（HTTPS `8444`），同一根 USB 线可同时打开两边网页互不影响。
-- **分卡自学习甜点位自适应控速**：上传限速不再写死一个固定数值。每张物理 TF 卡（按块设备主:次设备号区分）会独立学习并把自己的「甜点位」速度上限持久化保存到 `data/adaptive_pace.json`：
-  - **好卡自动上探**：当 12 秒统计窗口内内存平均脏页水位很低（<32 MB）且没有冲高时，自动把该卡甜点位上限上调 2 MiB/s（最高探至 64 MiB/s），高性能 TF 卡不会被固定 26 MB/s 误伤限速。
-  - **慢卡温和回调**：当持续脏页积压或窗口内频繁高水位时，按实际测速平滑下调上限（最低保护地板 16 MiB/s），避免单次 TF 卡 GC 抖动就永久棘轮锁死在低速。
-  - **瞬时脏页保护**：结合 `/proc/meminfo` 的 Dirty + Writeback 水位即时微调发送节奏（8 MB 大分片 + 持久文件句柄复用减少 exFAT 反复 close 刷盘元数据开销），让不同品牌、不同速度等级的 TF 卡在别人机器上也能自动找到稳定甜点位。
+- **甜水位窄死区自适应控速（v7d）**：不写死单一速度上限，每张物理 TF 卡按块设备 `主:次` 号独立调节并记忆参考上限到 `data/adaptive_pace.json`：
+  - **窄甜区守水位**：实时采样 `/proc/meminfo` 的 Dirty + Writeback（包含正在回写的页），把缓存水位稳在 **38~65MB 甜区**；窗口均值一旦超过 65MB 立即每 2 秒收 8%，**绝不把脏页攒到约 124MB 的内核硬节流区**（避免卡进入慢速回收段后速度崩到几 MB/s）。
+  - **甜点位自动爬升不被限速**：水位低于 38MB 且写入顺畅（无卡顿）时，按 **+8%/2s 比例自动上探甜点位**（最高 128 MiB/s），高性能 TF 卡不会被固定 26 MB/s 之类的写死数值限速。
+  - **慢速段不叠加惩罚**：检测到内核已开始硬节流（平均写块耗时 `avg_w` 过高）时主动下调目标并**不再额外叠加 sleep**，缩短慢速回收段的恢复时间；跨文件起步采用安全参考上限，卡体质差异自动适应。
+  - **网页「智能调速」开关**：顶栏 `⚡ 智能调速：开/关` 一键切换（中/英文界面同步显示）。关闭即**零限速直通写入**（方便对比裸传速度或高速链路），立即生效、跨标签页同步，并持久化在 `data/up_adapt_enabled.json`。
 - **真实 8 秒速度窗口**：下屏掌机 HUD 与网页传输浮窗统一保留最近 8 秒的速度采样（修复了底层只保留 3.2 秒导致两边显示不一致的问题），长文件传输时速度读数平滑且两边一致。
 
 ## 游戏管理
@@ -163,7 +164,7 @@ python3 BananaFileManager.py   # 或前台直接运行
 **方式三：直接放根目录包**
 
 ```sh
-python3 tools/make-local-package.py 3.5
+python3 tools/make-local-package.py 3.6
 ```
 
 解压出来是一个 `BananaFileManager/` 文件夹（含 `libs/`、`fonts/`、证书、Ports 入口），整个丢到 `/data` 下即可 `sh start.sh`，无需安装。
@@ -171,10 +172,10 @@ python3 tools/make-local-package.py 3.5
 **方式四：Store 包**
 
 ```sh
-python3 tools/make-store-package.py 3.5
+python3 tools/make-store-package.py 3.6
 ```
 
-输出 `dist/BananaFileManager-3.5-aarch64.zip`（外层 `BananaFileManager/` 目录，商店安装至 `/data/store/apps/bananafilemanager/` 并保留 `data/` 升级；直接放根目录版文件名为 `BananaFileManager-3.5-rootdir.zip`）：服务器 + `library.py` + `awake.py` + `menu.py`（内置 PySDL2 与字体）+ `launch.sh` / `start.sh` / `stop.sh` + `VERSION` + 256 px 图标，并随包附带自签证书（`cert/`）。首次启动会把证书复制到 `data/cert`，掌机没有 `openssl` 也能直接使用 HTTPS（8443）；读不到证书时只监听 8080，菜单与启停脚本仍能正确识别服务状态。
+输出 `dist/BananaFileManager-3.6-aarch64.zip`（外层 `BananaFileManager/` 目录，商店安装至 `/data/store/apps/bananafilemanager/` 并保留 `data/` 升级；直接放根目录版文件名为 `BananaFileManager-3.6-rootdir.zip`）：服务器 + `library.py` + `awake.py` + `menu.py`（内置 PySDL2 与字体）+ `launch.sh` / `start.sh` / `stop.sh` + `VERSION` + 256 px 图标，并随包附带自签证书（`cert/`）。首次启动会把证书复制到 `data/cert`，掌机没有 `openssl` 也能直接使用 HTTPS（8443）；读不到证书时只监听 8080，菜单与启停脚本仍能正确识别服务状态。
 
 ## 使用
 
@@ -186,7 +187,7 @@ python3 tools/make-store-package.py 3.5
 - **复制 / 移动**：每行「复制」「移动」→ 打开目标文件夹 →「📋 粘贴」
 - **语言**：右上角 🌐 切换中文 / English，立即生效并记在浏览器里
 - **停止**：`sh /data/BananaFileManager/stop.sh`
-- **服务版本**：HTTP 响应头 `Server: BananaFileManager/3.5`
+- **服务版本**：HTTP 响应头 `Server: BananaFileManager/3.6`
 
 ## 安全
 
@@ -220,7 +221,7 @@ BananaFileManager/          中英双语整包（界面、脚本、文档随系�
   themes.py / default-theme/ 主题管理与默认主题备份
   menu.py / awake.py        掌机 SDL2 双屏菜单与主机端防休眠模块
   usb_net/                  自包含 USB RNDIS 内核模块(.ko)、DHCP 脚本与启停脚本
-  VERSION                   版本号（3.5）
+  VERSION                   版本号（3.6）
   install.sh                一键安装（安装到 /data/BananaFileManager 并配置 Ports 入口）
   start.sh / stop.sh        启停守护进程（支持 BFM_DIR 指定运行目录）
   ports/  images/           Ports 入口脚本与图标 / 256 px 图标
@@ -236,6 +237,7 @@ docs/screenshots/           中英文界面截图
 
 ## 更新记录
 
+- **3.6** — 控速升级为**窄甜区水位控制（38~65MB Dirty+Writeback）**，远离约 124MB 内核脏页硬顶，避免 TF 卡进入慢速回收段后掉到几 MB/s；低水位干净期按 **+8%/2s 比例自动爬升甜点位**（最高 128 MiB/s，高性能卡不被固定上限限速），内核节流时不叠加 sleep；新增顶栏**「智能调速 / Smart Pace」开关**（关闭即零限速直通写入，即时生效并持久化，中英文界面同步）；补偿定时唤醒开销、网页与 HUD 8 秒速度窗口增加左端线性插值；**修复掌机菜单下屏 USB 有线开关触摸点击无响应**（`hud_view` 返回 `clock` 而旧判断写 `idle`），重新进入菜单即生效。
 - **3.5** — 新增 **USB 有线直连**（包内自包含 `usb_net/` RNDIS 模块与 DHCP，仅运行期内存加载不改系统目录/内核；开启自动拉起 Dropbear SSH 22 端口，网页横幅一键复制 SSH 地址与端口；Wi-Fi 开启自动跳 `10.7.0.1:8080`、关闭自动跳回 Wi-Fi；支持网页按钮、下屏菜单触摸与手柄 X 键切换，中英文界面同步）；上传升级为**分卡自学习甜点位自适应控速**（每张 TF 卡独立学习并持久化速度上限，好卡最高上探至 64 MiB/s 不被固定 26 限速，慢卡按脏页水位温和回调地板 16 MiB/s，不棘轮锁死）+ 文件句柄复用 + 8 MB 分片；修复下屏 HUD 采样被裁剪到 3.2 秒导致与网页速度不一致的问题，统一为真实 8 秒平滑窗口；商店管理保持上游 BananaLinux 直连无镜像
 
 - **3.0** — 大版本功能对齐 CFM 1.0.26：重构游戏库与封面匹配，新增在线素材刮削与商店管理（改为上游 `BananaLinux/BananaLinux` 目录与 Release 直连下载、去除第三方镜像，内置上游目录快照离线兜底；支持本地应用 / Ports ZIP 离线导入与进度条、Ports 目录层级识别优化）；新增主题管理；完善中英文双语与手柄操作，版本号独立从 3.0 起算
@@ -279,7 +281,7 @@ MIT，见 [LICENSE](LICENSE)。
 
 A browser-based file manager and game manager for retro handhelds. On the same Wi-Fi (or over USB wired direct link), any phone or computer browser can browse, upload, download and organize files on the device. Built-in **Game Manager** (22-platform ROM recognition and cover matching/scraping), **Store Manager** (direct-only connection to the upstream BananaLinux repository, no mirrors), **Theme Manager** and **Asset Scraper**. The file server backend is pure Python 3 standard library running on BananaOS (Anbernic RG DS / RG DS Plus, RK3568); SDL2 menu libraries, fonts and USB RNDIS kernel modules ship inside the package and never touch system directories or the kernel image.
 
-**Version 3.5** brings feature parity with CFM 1.0.26 plus USB wired direct link and self-learning adaptive upload pacing from CFM 1.1.x, with a fully bilingual **中文 / English** UI and on-device menu.
+**Version 3.6** upgrades adaptive upload pacing to a narrow sweet-band water-level controller with a new web Smart Pace toggle, fixes touch tapping of the bottom-screen USB wired switch on the handheld menu, and keeps full USB wired direct link from CFM 1.1.x, with a fully bilingual **中文 / English** UI and on-device menu.
 
 ```
 http://<handheld-ip>:8080/     Wi-Fi plain HTTP, no certificate prompt, faster (recommended)
@@ -299,17 +301,18 @@ https://<handheld-ip>:8443/    self-signed TLS, first time: Advanced → Proceed
 - **Handheld menu**: full-screen SDL2 menu, dual-screen layout, QR code, battery level, auto-start server, live transfer HUD on the bottom screen, host-side sleep guard
 - **Interface**: Chinese and English (system language by default, 🌐 flips at any time), dark theme, card layout on narrow screens
 
-## USB Wired Direct Link & Adaptive Pacing (3.5)
+## USB Wired Direct Link & Adaptive Pacing (3.6)
 
 - **Self-contained RNDIS (`usb_net/`)**: bundles `libcomposite.ko`, `u_ether.ko`, `usb_f_rndis.ko` kernel modules and a lightweight DHCP script. Modules are loaded into memory only while USB mode is on (`insmod` + configfs) and removed when turned off — **never writes to `/lib`, `/usr/lib`, or modifies the kernel image / device tree**, so any BananaOS player can use the package directly without extra compatibility layers.
 - **Ways to toggle**: web top USB banner button, bottom-screen touch button on the handheld menu, or gamepad/keyboard **X** button. The banner polls USB status and reports failures clearly.
 - **Auto SSH + one-click copy**: enabling USB starts Dropbear SSH on port **22** (runtime-only, system configs untouched). The web banner shows `ssh root@10.7.0.1`, IP and port with one-click copy buttons (with `execCommand` fallback on non-HTTPS `http://10.7.0.1` pages); the bottom-screen menu also shows SSH connection hints.
 - **Automatic Wi-Fi / USB page redirect**: enabling USB from a Wi-Fi URL redirects to `http://10.7.0.1:8080/`; disabling USB while on the USB page redirects back to the current Wi-Fi URL, so the browser never gets stranded on an unreachable `10.7.0.1`.
 - **Coexists with CFM**: BFM uses `8080` (HTTPS `8443`) and CFM uses `8081` (HTTPS `8444`), so both web UIs work over the same USB cable at the same time.
-- **Per-card self-learning sweet-spot adaptive pacing**: upload speed targets are no longer fixed at one hardcoded number. Each physical TF card (keyed by block device major:minor ID) learns and persists its own sweet-spot speed cap in `data/adaptive_pace.json`:
-  - **Good cards probe upward**: when the 12-second rolling window shows low average memory dirty-page levels (<32 MB) with no spikes, the card's cap steps up by 2 MiB/s (up to **64 MiB/s**), so fast TF cards are not artificially throttled by a fixed 26 MB/s limit.
-  - **Slow cards ease off gently**: under sustained dirty-page backlog or frequent high-water windows, the cap steps down smoothly toward the real measured speed (hard floor **16 MiB/s**) instead of ratcheting down permanently after a single card garbage-collection stall.
-  - **Instant dirty-page protection**: pacing reacts immediately to Dirty + Writeback levels in `/proc/meminfo`; **8 MB chunks + persistent file handles** reduce repeated exFAT close/metadata flush stalls. Cards of any brand or speed class auto-tune on any player's handheld.
+- **Narrow sweet-band water-level pacing (v7d)**: no single hardcoded speed cap. Each physical TF card (keyed by block `major:minor` device ID) adapts its own pacing target and persists a reference cap in `data/adaptive_pace.json`:
+  - **Hold the sweet band**: samples `Dirty + Writeback` from `/proc/meminfo` (pages actively flushing included) and keeps cache backlog inside the **38–65 MB sweet band**. Once the window average exceeds 65 MB it cuts rate by 8% every 2 s, **never letting dirty pages pile up to the ~124 MB kernel hard-throttle ceiling** (which previously caused multi-MB/s collapses when a card entered its slow TLC fold / garbage-collection phase).
+  - **Automatic sweet-spot climb (fast cards not throttled)**: below 38 MB with smooth write timings, the cap climbs proportionally at **+8% every 2 s** (ceiling **128 MiB/s**), so fast TF cards are never capped by a hardcoded 26 MB/s limit.
+  - **No double penalty during kernel stalls**: when the kernel is already throttling writers (`avg_w` block write time high), the controller lowers its target and **skips extra sleep on top of kernel blocking** so recovery from flash garbage-collection stalls is much faster. Cross-file starts use a safe reference cap.
+  - **Web Smart Pace toggle**: a header button `⚡ 智能调速 / Smart Pace` switches pacing on/off in both Chinese and English UI. **Off = zero-throttle direct writes** (great for speed comparisons or fast links), applied immediately, synced across tabs, and persisted in `data/up_adapt_enabled.json`.
 - **True 8-second speed window**: both the handheld bottom-screen HUD and the web progress overlay average over a real 8-second sample window (fixing a 3.2 s sample-pruning bug that made the two disagree), giving smooth, consistent speed readings on long transfers.
 
 ## Game Manager
@@ -432,7 +435,7 @@ python3 BananaFileManager.py   # or run in the foreground
 **Option 3: drop-in folder package**
 
 ```sh
-python3 tools/make-local-package.py 3.5
+python3 tools/make-local-package.py 3.6
 ```
 
 Unzip it, put the `BananaFileManager/` folder (with `libs/`, `fonts/`, the certificate and the Ports entry) under `/data` and run `sh start.sh`. Nothing to install.
@@ -440,10 +443,10 @@ Unzip it, put the `BananaFileManager/` folder (with `libs/`, `fonts/`, the certi
 **Option 4: Store package**
 
 ```sh
-python3 tools/make-store-package.py 3.5
+python3 tools/make-store-package.py 3.6
 ```
 
-Outputs `dist/BananaFileManager-3.5-aarch64.zip` (top-level `BananaFileManager/` folder, Store installs to `/data/store/apps/bananafilemanager/` and preserves `data/` across upgrades; drop-in root package is `BananaFileManager-3.5-rootdir.zip`): the server, `library.py`, `awake.py`, `menu.py` (bundled PySDL2 and font), `launch.sh` / `start.sh` / `stop.sh`, `VERSION`, the 256 px icon, and the bundled self-signed certificate under `cert/`. On first start the certificate is copied to `data/cert`, so HTTPS (8443) works even on devices without `openssl`; without a certificate only 8080 is served, and the menu and start/stop scripts still detect the server state correctly.
+Outputs `dist/BananaFileManager-3.6-aarch64.zip` (top-level `BananaFileManager/` folder, Store installs to `/data/store/apps/bananafilemanager/` and preserves `data/` across upgrades; drop-in root package is `BananaFileManager-3.6-rootdir.zip`): the server, `library.py`, `awake.py`, `menu.py` (bundled PySDL2 and font), `launch.sh` / `start.sh` / `stop.sh`, `VERSION`, the 256 px icon, and the bundled self-signed certificate under `cert/`. On first start the certificate is copied to `data/cert`, so HTTPS (8443) works even on devices without `openssl`; without a certificate only 8080 is served, and the menu and start/stop scripts still detect the server state correctly.
 
 ## Use
 
@@ -455,7 +458,7 @@ Open the page and you get the file list — there is no login page. You can also
 - **Copy / move**: Copy or Move on a row → open the target folder → "📋 Paste"
 - **Language**: 🌐 in the top-right switches Chinese / English instantly and is remembered in the browser
 - **Stop**: `sh /data/BananaFileManager/stop.sh`
-- **Server version**: HTTP header `Server: BananaFileManager/3.5`
+- **Server version**: HTTP header `Server: BananaFileManager/3.6`
 
 ## Security
 
@@ -489,7 +492,7 @@ BananaFileManager/          one bilingual package (UI, scripts and docs follow t
   themes.py / default-theme/ theme manager & bundled default theme backup
   menu.py / awake.py        on-device SDL2 dual-screen menu & host sleep-guard module
   usb_net/                  self-contained USB RNDIS kernel modules (.ko), DHCP & control scripts
-  VERSION                   version file (3.5)
+  VERSION                   version file (3.6)
   install.sh                one-shot installer (installs to /data/BananaFileManager + Ports entry)
   start.sh / stop.sh        start and stop the daemon (supports BFM_DIR override)
   ports/  images/           Ports entry script & icon / 256 px icon
@@ -505,6 +508,7 @@ docs/screenshots/           Chinese and English UI screenshots
 
 ## Changelog
 
+- **3.6** — adaptive upload pacing upgraded to **narrow sweet-band water-level control (38–65 MB Dirty+Writeback)** that stays clear of the ~124 MB kernel dirty-page ceiling and avoids multi-MB/s collapses during flash slow phases; clean low-water windows climb the sweet spot proportionally by **+8% per 2 s** (up to 128 MiB/s, never capped by a fixed 26 MB/s figure) and never stack extra sleeps on kernel throttling; new header **Smart Pace / 智能调速 toggle** (off = zero-throttle direct writes, instant effect, persisted, synced between Chinese and English UI); timer wake-up overhead compensation and left-edge linear interpolation on the 8-second web/HUD speed windows; **fixed the bottom-screen USB wired button ignoring touch taps** (state value `clock` was compared against `idle`), effective after reopening the handheld menu.
 - **3.5** — adds **USB Wired Direct Link** (self-contained `usb_net/` RNDIS modules & DHCP loaded into RAM at runtime only — system folders and kernel image untouched; Dropbear SSH port 22 auto-start with one-click copy on the web banner; auto-redirect to `10.7.0.1:8080` when enabling USB and back to Wi-Fi when disabling; toggle via web banner, bottom-screen touch button, or gamepad X key, in both Chinese and English UIs); upgrades uploads to **per-card self-learning sweet-spot adaptive pacing** (each TF card learns and persists its own cap — clean cards probe up to 64 MiB/s instead of being capped at 26, slow cards ease off gently with a 16 MiB/s floor instead of ratcheting down after GC stalls) plus persistent file handles and 8 MB chunks; fixes bottom-screen HUD speed mismatch by unifying HUD and web overlay to a true 8-second sample window; keeps the Store Manager on direct upstream BananaLinux downloads with no mirrors
 
 - **3.0** — major release bringing feature parity with CFM 1.0.26: revamped game library and cover matching with online asset scraping; new Store Manager (direct-only upstream `BananaLinux/BananaLinux` catalog and Release downloads, no third-party mirrors, bundled offline catalog snapshot; local app / Ports ZIP import with progress bars and improved Ports root detection); new Theme Manager; refined Chinese/English bilingual UI and gamepad support; independent versioning starting at 3.0

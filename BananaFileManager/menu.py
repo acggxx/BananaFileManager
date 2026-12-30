@@ -98,7 +98,7 @@ def _env_port(name, default):
 HTTP_PORT = _env_port("BFM_HTTP_PORT", 8080)
 HTTPS_PORT = _env_port("BFM_HTTPS_PORT", 8443)
 HUD_URL = "http://127.0.0.1:%d" % HTTP_PORT
-VERSION = "3.5"   # 上屏标题栏显示的版本号，与发布包/网页 server_version 保持一致
+VERSION = "3.6"   # 上屏标题栏显示的版本号，与发布包/网页 server_version 保持一致
 
 
 def log(m):
@@ -1410,6 +1410,7 @@ def main():
                 note_activity(now)
             return
         note_activity(now)
+        log("tap wid=%s lx=%d ly=%d modal=%s" % (wid, lx, ly, modal))
         if dual and wid == bottom_wid:
             if 356 <= lx <= 596 and 360 <= ly <= 408:      # 下屏防休眠条可点击：打开 / 调整弹窗
                 if awake_on:
@@ -1419,7 +1420,8 @@ def main():
                     awake_toggle()
                 return
             vm, vh = hud_view(now)
-            if vm == "idle" and 64 <= lx <= 576 and 276 <= ly <= 336:
+            if vm == "clock" and 64 <= lx <= 576 and 276 <= ly <= 336:
+                log("tap usb toggle: lx=%d ly=%d vm=%s usb_busy=%s" % (lx, ly, vm, usb_busy))
                 toggle_usb()
                 return
             hs = vh.get("state", "idle") if vm == "xfer" else "idle"

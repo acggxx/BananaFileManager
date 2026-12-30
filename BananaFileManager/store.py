@@ -375,7 +375,7 @@ def _fetch(url, timeout=15, limit=8 << 20):
     for extra in (["-4"], []):
         try:
             r = subprocess.run(
-                ["curl", "-fsSL", "--max-time", str(timeout), "-A", "BananaFileManager/3.6"] + extra + [url],
+                ["curl", "-fsSL", "--max-time", str(timeout), "-A", "BananaFileManager/3.7"] + extra + [url],
                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=timeout + 6,
             )
             if r.returncode == 0 and r.stdout:
@@ -385,7 +385,7 @@ def _fetch(url, timeout=15, limit=8 << 20):
         except Exception:
             pass
     try:
-        req = urllib.request.Request(url, headers={"User-Agent": "BananaFileManager/3.6"})
+        req = urllib.request.Request(url, headers={"User-Agent": "BananaFileManager/3.7"})
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             data = resp.read(limit + 1)
             return data if len(data) <= limit else None
@@ -2045,7 +2045,7 @@ def _curl_download(url, dest, total, source, timeout=1800, cancel_evt=None):
     except OSError:
         pass
     cmd = ["curl", "-fSL", "--connect-timeout", "6", "--speed-time", "25", "--speed-limit", "2048",
-           "--max-time", str(timeout), "-A", "BananaFileManager/3.6", "-o", tmp, url]
+           "--max-time", str(timeout), "-A", "BananaFileManager/3.7", "-o", tmp, url]
     kw = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
     if os.name == "posix":
         kw["start_new_session"] = True
@@ -3320,11 +3320,11 @@ function startElapsed(){
 }
 function stopElapsed(){ clearInterval(ELAP_T); ELAP_T=null; }
 function renderElapsed(){
- if(!JOB){ $('jobElapsed').textContent=''; return; }
+ if(!JOB){ var _je=$('jobElapsed'); if(_je&&_je.textContent!=='')_je.textContent=''; return; }
  var sec=JOB.elapsed||0;
  if(JOB.state==='running'&&JOB.t0) sec=Math.max(0, Math.floor(Date.now()/1000-JOB.t0));
  var m=Math.floor(sec/60), s=Math.floor(sec%60);
- $('jobElapsed').textContent=(JOB.state==='running'?'已用时 ':'耗时 ')+(m?m+' 分 ':'')+s+' 秒';
+ var _je2=$('jobElapsed');var _jeTxt=(JOB.state==='running'?'已用时 ':'耗时 ')+(m?m+' 分 ':'')+s+' 秒';if(_je2&&_je2.textContent!==_jeTxt)_je2.textContent=_jeTxt;
 }
 function fmtSize(n){
  n=Number(n)||0;
@@ -3461,10 +3461,9 @@ function renderAwake(){
   txt='☕ 防休眠 '+(AW.limit===0?'不限时':awmmss(awLeft()));
   if(!AW.lock&&!AW.host)txt+='（受限）';
  }
- b.textContent=txt;
- b.classList.remove('on');b.classList.remove('onwarn');
- if(AW.on)b.classList.add((AW.lock||AW.host)?'on':'onwarn');
- b.title=awTitle();
+ if(b.textContent!==txt)b.textContent=txt;
+ var _awCls='wk'+(AW.on?((AW.lock||AW.host)?' on':'onwarn'):'');if(b.className!==_awCls)b.className=_awCls;
+ var _awT=awTitle();if(b.title!==_awT)b.title=_awT;
 }
 function awApply(j){
  if(!j||!j.ok)return;

@@ -98,7 +98,7 @@ def _env_port(name, default):
 HTTP_PORT = _env_port("BFM_HTTP_PORT", 8080)
 HTTPS_PORT = _env_port("BFM_HTTPS_PORT", 8443)
 HUD_URL = "http://127.0.0.1:%d" % HTTP_PORT
-VERSION = "3.6"   # 上屏标题栏显示的版本号，与发布包/网页 server_version 保持一致
+VERSION = "3.7"   # 上屏标题栏显示的版本号，与发布包/网页 server_version 保持一致
 
 
 def log(m):

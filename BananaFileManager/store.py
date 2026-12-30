@@ -375,7 +375,7 @@ def _fetch(url, timeout=15, limit=8 << 20):
     for extra in (["-4"], []):
         try:
             r = subprocess.run(
-                ["curl", "-fsSL", "--max-time", str(timeout), "-A", "BananaFileManager/3.10"] + extra + [url],
+                ["curl", "-fsSL", "--max-time", str(timeout), "-A", "BananaFileManager/3.11"] + extra + [url],
                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=timeout + 6,
             )
             if r.returncode == 0 and r.stdout:
@@ -385,7 +385,7 @@ def _fetch(url, timeout=15, limit=8 << 20):
         except Exception:
             pass
     try:
-        req = urllib.request.Request(url, headers={"User-Agent": "BananaFileManager/3.10"})
+        req = urllib.request.Request(url, headers={"User-Agent": "BananaFileManager/3.11"})
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             data = resp.read(limit + 1)
             return data if len(data) <= limit else None
@@ -2045,7 +2045,7 @@ def _curl_download(url, dest, total, source, timeout=1800, cancel_evt=None):
     except OSError:
         pass
     cmd = ["curl", "-fSL", "--connect-timeout", "6", "--speed-time", "25", "--speed-limit", "2048",
-           "--max-time", str(timeout), "-A", "BananaFileManager/3.10", "-o", tmp, url]
+           "--max-time", str(timeout), "-A", "BananaFileManager/3.11", "-o", tmp, url]
     kw = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
     if os.name == "posix":
         kw["start_new_session"] = True

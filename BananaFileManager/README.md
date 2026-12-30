@@ -10,7 +10,7 @@
 
 给掌机用的浏览器文件管理器与游戏管理台。同一个 Wi-Fi（或 USB 有线直连）下，电脑或手机的浏览器打开就能浏览、上传、下载、整理掌机里的文件；内置「游戏管理」（识别 59 个平台的 ROM 并匹配/刮削封面）、「商店管理」（直连上游 BananaLinux 仓库，不走镜像）、以及集成在游戏管理页内的自动刮削功能。文件服务后端基于纯 Python 3 标准库，跑在 BananaOS（Anbernic RG DS / RG DS Plus，RK3568）上；随包自带 SDL2 菜单运行库、字体与 USB 有线 RNDIS 模块，不修改系统目录或内核镜像。
 
-**3.10 版本**支持游戏封面扁平目录 `Imgs` 同名图识别（`<平台>/Imgs/<游戏名>.png` 精确配对），自动刮削平台列表放开到卡上全部支持平台（不再只限 GB/GBC/GBA/NDS，且不为不支持平台浪费在线 API 积分），平台识别表扩到 **59 个平台**、目录/压缩包别名扩到 **199 个**（全面兼容 `SFC.zip`、`PS`、`SMS`、`GG`、`PCECD` 等整合包命名与 `DC` Dreamcast），并去除了 Ports 启动脚本误扫；完整保留 3.9 的四页顶栏像素级对齐与智能调速零闪变、游戏管理内置自动刮削与密钥保护、「🖥 BananaDeck」网页副屏三源优先服务、窄甜区自适应控速、USB 有线直连以及完整的中英双语手册与界面。
+**3.11 版本**让自动刮削第②阶段「机内刮削」也完整支持新平台与整合包目录规则：机内原生 `banana-scrape` 通过应用层 `/tmp` 临时暂存区与独立 `systems.conf` 自动合并 `SFC`/`PS`/`FC` 等别名目录到原生平台段，只刮所选平台/游戏、跳过已有封面（含①刚补好的封面）、隔离另一张卡且不写标题画面，只把新封面写回各 ROM 真实目录并显示实际新增张数；①本地素材匹配（含 `Imgs` 扁平封面）与②机内在线刮削先后接力不冲突。完整保留 3.10 的 Imgs 同名封面识别、59 个平台与 199 个目录/压缩包别名、3.9 的四页顶栏像素级对齐与智能调速零闪变、游戏管理内置自动刮削与密钥保护、「🖥 BananaDeck」网页副屏三源优先服务、窄甜区自适应控速、USB 有线直连以及完整的中英双语手册与界面。
 
 ```
 http://<掌机IP>:8080/      Wi-Fi 明文 HTTP，无证书提示，速度更快（推荐）
@@ -96,7 +96,7 @@ https://<掌机IP>:8443/    自签 TLS，首次点「高级 → 继续访问」
 ## 主题管理与刮削
 
 - **主题管理**：浏览与下载 BananaOS 主题，在线下载即安装（校验大小与完整性后解压覆盖到主题目录并应用），也支持导入本地主题 ZIP；自带默认主题备份，不喜欢可随时还原。
-- **自动刮削（内置于游戏管理页）**：刮削功能集成在「游戏管理」页右上角「⚡ 自动刮削」内，支持按游戏匹配封面素材、本地卡内素材匹配与联网刮削补齐缺失封面；平台列表已放开到卡上实际扫描到的全部支持平台（不再限于 GB / GBC / GBA / NDS，卡 1 可直接刮削 Mega Drive 等平台，卡 2 支持 SFC 等整合目录；在线 API 仅对支持的源请求，不为不支持平台浪费积分）；不再单独提供独立的素材刮削网页页。
+- **自动刮削（内置于游戏管理页）**：集成于「游戏管理」页右上角「⚡ 自动刮削」，按弹窗勾选平台/游戏执行两个阶段：① 本地素材匹配（卡内 `Imgs` 扁平封面、天马、ES-DE 等，只补缺失封面）→ ② 机内刮削（原生 `banana-scrape` 联网补剩余封面；支持 `SFC`/`PS` 等别名目录合并到原生平台段，只处理所选范围、跳过已有封面、隔离另一张卡、不写标题画面，只把新封面写回各 ROM 真实 `media/box` 并显示实际新增张数）。不单独提供独立素材刮削网页页。
 
 ## 文件管理
 
@@ -165,7 +165,7 @@ python3 BananaFileManager.py   # 或前台直接运行
 **方式三：直接放根目录包**
 
 ```sh
-python3 tools/make-local-package.py 3.10
+python3 tools/make-local-package.py 3.11
 ```
 
 解压出来是一个 `BananaFileManager/` 文件夹（含 `libs/`、`fonts/`、证书、Ports 入口），整个丢到 `/data` 下即可 `sh start.sh`，无需安装。
@@ -173,10 +173,10 @@ python3 tools/make-local-package.py 3.10
 **方式四：Store 包**
 
 ```sh
-python3 tools/make-store-package.py 3.10
+python3 tools/make-store-package.py 3.11
 ```
 
-输出 `dist/BananaFileManager-3.10-aarch64.zip`（外层 `BananaFileManager/` 目录，商店安装至 `/data/store/apps/bananafilemanager/` 并保留 `data/` 升级；直接放根目录版文件名为 `BananaFileManager-3.10-rootdir.zip`）：服务器 + `library.py` + `awake.py` + `menu.py`（内置 PySDL2 与字体）+ `launch.sh` / `start.sh` / `stop.sh` + `VERSION` + 256 px 图标，并随包附带自签证书（`cert/`）。首次启动会把证书复制到 `data/cert`，掌机没有 `openssl` 也能直接使用 HTTPS（8443）；读不到证书时只监听 8080，菜单与启停脚本仍能正确识别服务状态。
+输出 `dist/BananaFileManager-3.11-aarch64.zip`（外层 `BananaFileManager/` 目录，商店安装至 `/data/store/apps/bananafilemanager/` 并保留 `data/` 升级；直接放根目录版文件名为 `BananaFileManager-3.11-rootdir.zip`）：服务器 + `library.py` + `awake.py` + `menu.py`（内置 PySDL2 与字体）+ `launch.sh` / `start.sh` / `stop.sh` + `VERSION` + 256 px 图标，并随包附带自签证书（`cert/`）。首次启动会把证书复制到 `data/cert`，掌机没有 `openssl` 也能直接使用 HTTPS（8443）；读不到证书时只监听 8080，菜单与启停脚本仍能正确识别服务状态。
 
 ## 使用
 
@@ -188,7 +188,7 @@ python3 tools/make-store-package.py 3.10
 - **复制 / 移动**：每行「复制」「移动」→ 打开目标文件夹 →「📋 粘贴」
 - **语言**：右上角 🌐 切换中文 / English，立即生效并记在浏览器里
 - **停止**：`sh /data/BananaFileManager/stop.sh`
-- **服务版本**：HTTP 响应头 `Server: BananaFileManager/3.10`
+- **服务版本**：HTTP 响应头 `Server: BananaFileManager/3.11`
 
 ## 安全
 
@@ -222,7 +222,7 @@ BananaFileManager/          中英双语整包（界面、脚本、文档随系�
   themes.py / default-theme/ 主题管理与默认主题备份
   menu.py / awake.py        掌机 SDL2 双屏菜单与主机端防休眠模块
   usb_net/                  自包含 USB RNDIS 内核模块(.ko)、DHCP 脚本与启停脚本
-  VERSION                   版本号（3.10）
+  VERSION                   版本号（3.11）
   install.sh                一键安装（安装到 /data/BananaFileManager 并配置 Ports 入口）
   start.sh / stop.sh        启停守护进程（支持 BFM_DIR 指定运行目录）
   ports/  images/           Ports 入口脚本与图标 / 256 px 图标
@@ -238,6 +238,7 @@ docs/screenshots/           中英文界面截图
 
 ## 更新记录
 
+- **3.11** — **机内刮削（banana-scrape）支持别名目录合并与所选范围精确刮削（中英双语同步）**：自动刮削第②阶段更名为「② 机内刮削」（英文 `② On-Device Scrape`），与①本地素材匹配（含 Imgs 扁平封面）先后接力不冲突（①先补本地现成封面，②自动跳过①已补封面）；②仍调用掌机原生 `/usr/bin/banana-scrape` 在线下载封面，但在应用包装层用 `/tmp` 临时符号链接暂存区 + 独立临时 `systems.conf`（`BANANA_SYSTEMS` / `BANANA_ROMS`）把 `SFC`/`snes`、`PS`/`psx`、`FC`/`nes` 等别名目录合并到对应原生平台段，机内工具可直接识别；不再整卡裸跑后再删图：只暂存并处理勾选的平台/游戏，跳过已有封面（不覆盖），`BANANA_SD2` 指向空目录隔离另一张卡，不把标题画面 label 写入卡内，仅将新封面原子写回各 ROM 真实目录 `media/box`，结束自动清理暂存区；完成提示显示「机内刮削新增 N 张」（英文 `On-device scrape added N`）。不修改 `/usr/bin/banana-scrape` 与 `/etc/banana/systems.conf` 等系统文件；同步完整中英双语界面词条与双语手册。保留 3.10 的 Imgs 扁平封面识别、59 平台与 199 别名、3.9 四页顶栏像素级对齐与智能调速零闪变。
 - **3.10** — **支持 Imgs 扁平同名封面 + 自动刮削开放全部平台 + 平台表扩至 59 个（199 个别名）**：封面索引新增 `Imgs` 桶，识别 `<平台>/Imgs/<游戏同名>.png|jpg|jpeg|webp`（如 `D:\QQD\SFC\Imgs` 结构，实测 906 个原生 `.smc/.sfc` ROM 100% 精确同名命中封面），扫描 ROM 自动跳过 `Imgs` 目录；自动刮削平台列表与后端不再写死 GB / GBC / GBA / NDS，放开为卡上实际存在的全部支持平台（在线 API 只请求支持的源，不为其他平台扣积分），卡 1 新识别 `megadrive` 118 个游戏、卡 2 识别 `snes` 120 个游戏及 `GBA hack` 合并；平台表由 22 扩充到 **59 个**、目录 / 压缩包别名扩到 **199 个**（完整支持 `PS / SMS / GG / GW / WS / VB / PCE / PCECD / A2600 / HBMAME / VARCADE / POKE / EASYRPG` 与 `SFC.zip` 等压缩包平台名），`DC / DREAMCAST` 移入原生支持；同步中英双语词条并修正 `ports` 启动脚本误当 ROM 扫描的问题。保留 3.9 的四页顶栏像素级对齐与智能调速零闪变、3.8 的独立素材刮削页剥离与密钥保护。
 - **3.9** — **四页顶栏像素级对齐修复 + 智能调速切页零闪变**：彻底修复商店管理与主题管理顶栏未与文件管理对齐的问题（清理商店 `.tabs` 上下 14px/10px margin、主题 `.tabs` 下 margin 10px 对顶栏 `nav.tabs` 的样式串扰，此前分别将顶栏撑高至 71px/57px）；子页面标签字号与高度恢复为与文件页桌面端完全一致的 14px / 29px，补齐深色模式下按钮底色（`#1e2731`）、悬停与高亮规则以及激活标签色（`#2f6ac0`），窄屏移动端同样保持吸顶与紧凑布局；桌面端全页预留滚动条槽位（`scrollbar-gutter:stable`），消除因页面有无滚动条差异导致的右侧版本号与按钮组 15px 横向偏移。修复「智能调速」开关在切换页面时先闪「开」再变「关」的问题：首屏 HTML 按钮样式、文字及 JS `AP_ON` 初值直接由服务端真实状态渲染，中英文（含 Smart Pace: Off 英文词条）界面均不再出现状态闪烁。
 - **3.8** — **剥离独立「素材刮削」网页页，刮削统一集成在游戏管理页**：刮削能力集中由「🎮 游戏管理」第 3 步右上角「⚡ 自动刮削」提供；删除 `media.py` 中独立素材刮削页的 HTML 模板与页面渲染，旧 `/media` 地址自动 302 跳转至 `/library`；关闭仅独立页使用、会返回卡内绝对路径的接口（`plan` / `sources` / `apply`），只保留游戏管理刮削所需的 `state` / `games` / `scrape` / `stop` 四个接口；API 密钥仅从卡上配置文件读取、不写入代码、不在网页回显。顶栏保持文件管理、游戏管理、商店管理、主题管理四个标签完全统一（版本号、防休眠、智能调速、BananaDeck 弹窗、深色与中英切换均一致可用），全页面空闲去闪烁。
@@ -286,7 +287,7 @@ MIT，见 [LICENSE](LICENSE)。
 
 A browser-based file manager and game manager for retro handhelds. On the same Wi-Fi (or over USB wired direct link), any phone or computer browser can browse, upload, download and organize files on the device. Built-in **Game Manager** (59-platform ROM recognition and cover matching/scraping), **Store Manager** (direct-only connection to the upstream BananaLinux repository, no mirrors), **Theme Manager** and **Asset Scraper**. The file server backend is pure Python 3 standard library running on BananaOS (Anbernic RG DS / RG DS Plus, RK3568); SDL2 menu libraries, fonts and USB RNDIS kernel modules ship inside the package and never touch system directories or the kernel image.
 
-**Version 3.10** adds flat `Imgs` same-name cover matching (`<platform>/Imgs/<game>.png`), opens Auto Scrape to every supported platform present on the card (instead of only GB/GBC/GBA/NDS, with zero wasted online API credits on unsupported systems), and expands platform recognition to **59 platforms** with **199 folder/zip aliases** (covering pack names like `SFC.zip`, `PS`, `SMS`, `GG`, `PCECD`, and `DC` Dreamcast) while excluding Ports `.sh` scripts from ROM scans. It retains 3.9's pixel-perfect four-page headers and zero-flicker Smart Pace, Game Manager-integrated scraping and key protection, the **🖥 BananaDeck** three-source companion panel, narrow sweet-band adaptive pacing, USB wired direct link, and the complete bilingual UI.
+**Version 3.11** brings the new platform and ROM-pack rules to Auto Scrape's stage 2 "On-Device Scrape": the native `banana-scrape` binary runs inside an app-managed `/tmp` symlink staging area with an isolated `systems.conf`, merging alias folders like `SFC`/`PS`/`FC` into their canonical sections while scraping only the selected platforms/games, skipping existing covers (including those just filled by stage 1), isolating the other card, never writing title-screen labels, copying only new covers back to each ROM's real `media/box` folder, and reporting the exact number of covers added. Stage 1 local matching (including flat `Imgs` covers) and stage 2 on-device online scraping work in sequence without conflict. It retains 3.10's Imgs matching, 59 platforms with 199 aliases, 3.9's pixel-perfect headers and zero-flicker Smart Pace, Game Manager-integrated scraping with secret protection, the **🖥 BananaDeck** three-source companion panel, narrow sweet-band adaptive pacing, USB wired direct link, and the complete bilingual manual and UI.
 
 ```
 http://<handheld-ip>:8080/     Wi-Fi plain HTTP, no certificate prompt, faster (recommended)
@@ -372,7 +373,7 @@ Picking a ROM folder automatically scans cover media inside it (Tianma `media/`,
 ## Theme Manager & Asset Scraper
 
 - **Theme Manager**: browse and download BananaOS themes. Online themes download and install directly (size & integrity checked, extracted and applied immediately), or import a local theme ZIP. A bundled default theme backup lets you revert anytime.
-- **Auto Scrape (built into Game Manager)**: matches cover art per game and scrapes online art for missing covers and logos, with clear skip/overwrite choices for existing art. The platform selector now covers every supported platform actually found on the card (no longer limited to GB / GBC / GBA / NDS — Mega Drive on card 1 and SFC folders on card 2 are detected automatically). Online API requests are only made for supported sources, so unsupported platforms never waste API credits. Ports `.sh` launch scripts are never treated as ROMs.
+- **Auto Scrape (built into Game Manager)**: opens from the "⚡ Auto Scrape" button in Game Manager and runs two sequential stages on your selected platforms/games: ① Local asset matching (on-card `Imgs` flat covers, Pegasus, ES-DE — fills missing covers only) → ② On-Device Scrape (native `banana-scrape` downloads remaining covers online, with alias folders like `SFC`/`PS` merged into canonical sections, scoped strictly to your selection, skipping existing covers, isolating the other card, never writing labels, copying only new covers back to each ROM's real `media/box`, and reporting the exact count added). No standalone scraper web page is provided.
 
 ## File management
 
@@ -441,7 +442,7 @@ python3 BananaFileManager.py   # or run in the foreground
 **Option 3: drop-in folder package**
 
 ```sh
-python3 tools/make-local-package.py 3.10
+python3 tools/make-local-package.py 3.11
 ```
 
 Unzip it, put the `BananaFileManager/` folder (with `libs/`, `fonts/`, the certificate and the Ports entry) under `/data` and run `sh start.sh`. Nothing to install.
@@ -449,10 +450,10 @@ Unzip it, put the `BananaFileManager/` folder (with `libs/`, `fonts/`, the certi
 **Option 4: Store package**
 
 ```sh
-python3 tools/make-store-package.py 3.10
+python3 tools/make-store-package.py 3.11
 ```
 
-Outputs `dist/BananaFileManager-3.10-aarch64.zip` (top-level `BananaFileManager/` folder, Store installs to `/data/store/apps/bananafilemanager/` and preserves `data/` across upgrades; drop-in root package is `BananaFileManager-3.10-rootdir.zip`): the server, `library.py`, `awake.py`, `menu.py` (bundled PySDL2 and font), `launch.sh` / `start.sh` / `stop.sh`, `VERSION`, the 256 px icon, and the bundled self-signed certificate under `cert/`. On first start the certificate is copied to `data/cert`, so HTTPS (8443) works even on devices without `openssl`; without a certificate only 8080 is served, and the menu and start/stop scripts still detect the server state correctly.
+Outputs `dist/BananaFileManager-3.11-aarch64.zip` (top-level `BananaFileManager/` folder, Store installs to `/data/store/apps/bananafilemanager/` and preserves `data/` across upgrades; drop-in root package is `BananaFileManager-3.11-rootdir.zip`): the server, `library.py`, `awake.py`, `menu.py` (bundled PySDL2 and font), `launch.sh` / `start.sh` / `stop.sh`, `VERSION`, the 256 px icon, and the bundled self-signed certificate under `cert/`. On first start the certificate is copied to `data/cert`, so HTTPS (8443) works even on devices without `openssl`; without a certificate only 8080 is served, and the menu and start/stop scripts still detect the server state correctly.
 
 ## Use
 
@@ -464,7 +465,7 @@ Open the page and you get the file list — there is no login page. You can also
 - **Copy / move**: Copy or Move on a row → open the target folder → "📋 Paste"
 - **Language**: 🌐 in the top-right switches Chinese / English instantly and is remembered in the browser
 - **Stop**: `sh /data/BananaFileManager/stop.sh`
-- **Server version**: HTTP header `Server: BananaFileManager/3.10`
+- **Server version**: HTTP header `Server: BananaFileManager/3.11`
 
 ## Security
 
@@ -498,7 +499,7 @@ BananaFileManager/          one bilingual package (UI, scripts and docs follow t
   themes.py / default-theme/ theme manager & bundled default theme backup
   menu.py / awake.py        on-device SDL2 dual-screen menu & host sleep-guard module
   usb_net/                  self-contained USB RNDIS kernel modules (.ko), DHCP & control scripts
-  VERSION                   version file (3.10)
+  VERSION                   version file (3.11)
   install.sh                one-shot installer (installs to /data/BananaFileManager + Ports entry)
   start.sh / stop.sh        start and stop the daemon (supports BFM_DIR override)
   ports/  images/           Ports entry script & icon / 256 px icon
@@ -514,6 +515,7 @@ docs/screenshots/           Chinese and English UI screenshots
 
 ## Changelog
 
+- **3.11** — **On-device scrape (banana-scrape) with alias-folder merging and exact selected-scope scraping (bilingual)**: Renames stage 2 in Auto Scrape to "② On-Device Scrape" ("② 机内刮削") with a clear relay workflow alongside stage 1 local asset matching (including Imgs flat covers): stage 1 fills local covers first, then stage 2 skips covers already present (including those just written by stage 1). Stage 2 still invokes the handheld's native `/usr/bin/banana-scrape` for online cover downloads, but wraps it in an app-managed `/tmp` staging area of symbolic links plus a temporary `systems.conf` (via `BANANA_SYSTEMS` / `BANANA_ROMS`) that merges alias folders such as `SFC`/`snes`, `PS`/`psx`, and `FC`/`nes` into their canonical native sections so banana-scrape recognizes them. No more whole-card runs with post-hoc deletion: only ROMs in the selected platforms/games are staged, existing covers are skipped (never overwritten), `BANANA_SD2` points to an empty folder to isolate the other card, title screens (`media/label`) are never written to the card, and only newly downloaded covers are atomically copied back into each ROM's real `media/box` directory before cleaning up the staging area. The completion toast reports the exact number added ("On-device scrape added N"). Leaves `/usr/bin/banana-scrape` and `/etc/banana/systems.conf` untouched. Includes matching English/Chinese i18n strings and the full bilingual manual, while retaining 3.10's Imgs matching, 59 systems / 199 aliases, and 3.9's pixel-perfect headers and zero-flicker Smart Pace.
 - **3.10** — **Flat `Imgs` same-name covers + Auto Scrape for all platforms + 59 supported systems (199 aliases)**: Adds an `Imgs` media index bucket matching `<platform>/Imgs/<exact ROM stem>.png|jpg|jpeg|webp` by exact same-name priority (verified 100% exact match on a 906-ROM SNES `Imgs` folder; `Imgs` folders are skipped during ROM scans). Removes the hardcoded GB / GBC / GBA / NDS restriction from Auto Scrape so the platform list and backend cover every supported platform present on the card (online API calls are only made for supported sources — never wasting credits on other platforms). Card 1 now detects 118 Mega Drive games and card 2 detects 120 SNES games plus merged `GBA hack` entries. Expands the platform table from 22 to **59** and folder/zip aliases to **199** (`PS`, `SMS`, `GG`, `GW`, `WS`, `VB`, `PCE`, `PCECD`, `A2600`, `HBMAME`, `VARCADE`, `POKE`, `EASYRPG`, `SFC.zip`, etc.), enables native Dreamcast (`DC` / `DREAMCAST`) instead of skipping it, and keeps `ports` launch scripts out of ROM scans. Includes matching Chinese and English i18n strings, while retaining 3.9's pixel-perfect four-page header alignment and zero-flicker Smart Pace and 3.8's removal of the standalone scraper page.
 - **3.9** — **Pixel-perfect four-page header alignment fix + zero-flicker Smart Pace on page switches**: Fixes Store and Themes headers not matching File Manager (eliminates leaked `.tabs` top/bottom margins — 14px/10px on Store and 10px bottom on Themes — which had inflated the header to 71px/57px). Subpage tabs now match File Manager's desktop font size and height (14px / 29px), dark-mode button backgrounds (`#1e2731`), hover/active states, and active-tab accent color (`#2f6ac0`); mobile narrow viewports retain the same sticky compact layout. Desktop pages now reserve a stable scrollbar gutter (`scrollbar-gutter:stable`), removing the 15px horizontal jump of the version label and right-side buttons between pages with and without a vertical scrollbar. Fixes the Smart Pace button briefly flashing "On" before reverting to "Off" when switching pages: the initial HTML button class, label, and JS `AP_ON` value are rendered server-side from the actual current state in both Chinese and English (including the `Smart Pace: Off` translation key), with dirty-checked DOM updates.
 - **3.8** — **Removes the standalone Media Scraper web page; scraping is now unified inside Game Manager**: scraping runs through Game Manager's built-in "⚡ Auto Scrape" button (Step 3, top right). The standalone page's HTML template and page handler have been removed from `media.py`, and old `/media` URLs now redirect (HTTP 302) to `/library`. Page-only endpoints that exposed card directory paths (`plan` / `sources` / `apply`) are disabled, keeping only the four endpoints required by Game Manager (`state` / `games` / `scrape` / `stop`). API keys are read only from the card's config file, never hardcoded in source or echoed to the browser. The top header stays unified across the four tabs (Files, Game Manager, Store, Themes) with identical version label, sleep guard, Smart Pace, BananaDeck modal, dark mode, and language switch, with idle DOM redraw eliminated.

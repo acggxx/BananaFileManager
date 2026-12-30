@@ -49,6 +49,7 @@ def has_cjk(s):
 
 EXACT = {
  '⚡ 智能调速：开': '⚡ Smart Pace: On',
+  '⚡ 智能调速：关': '⚡ Smart Pace: Off',
  '智能调速：开启时按 TF 卡甜点位自动控速，防缓存打满掉速；关闭则不限速直接写入（便于对比测速）': 'Smart speed pacing: adapts to TF card sweet spot to avoid cache stalls; turn off for unthrottled writes',
  'USB 状态检测中…': 'Checking USB status...',
  '支持 Wi-Fi + USB 有线高速传输': 'Wi-Fi + USB wired high-speed transfer',

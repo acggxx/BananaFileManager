@@ -10,7 +10,7 @@
 
 给掌机用的浏览器文件管理器与游戏管理台。同一个 Wi-Fi（或 USB 有线直连）下，电脑或手机的浏览器打开就能浏览、上传、下载、整理掌机里的文件；内置「游戏管理」（识别 22 个平台的 ROM 并匹配/刮削封面）、「商店管理」（直连上游 BananaLinux 仓库，不走镜像）、以及集成在游戏管理页内的自动刮削功能。文件服务后端基于纯 Python 3 标准库，跑在 BananaOS（Anbernic RG DS / RG DS Plus，RK3568）上；随包自带 SDL2 菜单运行库、字体与 USB 有线 RNDIS 模块，不修改系统目录或内核镜像。
 
-**3.8 版本**剥离独立「素材刮削」网页页，将刮削能力统一集成在「游戏管理」页内置的「⚡ 自动刮削」中，并清理独立页专用接口与路径信息回显；保留 3.7 的「🖥 BananaDeck」网页副屏面板与内嵌服务（电脑 exe 优先、CFM/BFM 内嵌兜底）、四页统一的顶栏开关布局与全页面去闪烁，完整保留窄甜区自适应控速、「智能调速」开关与 USB 有线直连能力，界面与下屏菜单均支持中文 / English 双语切换。
+**3.9 版本**修复商店管理、主题管理顶栏与文件管理的布局错位（高度、标签字号/位置、深色按钮底色与右侧按钮横向偏移全部对齐，手机窄屏同步一致），并修复「智能调速」按钮在切换页面时先闪「开」再变「关」的状态闪变（首屏直接按服务端真实开关状态渲染，中英文一致）；完整保留 3.8 剥离独立素材刮削页后统一集成于游戏管理页的「⚡ 自动刮削」与密钥保护、「🖥 BananaDeck」网页副屏三源优先服务、窄甜区自适应控速、USB 有线直连以及完整的中英双语手册与界面。
 
 ```
 http://<掌机IP>:8080/      Wi-Fi 明文 HTTP，无证书提示，速度更快（推荐）
@@ -164,7 +164,7 @@ python3 BananaFileManager.py   # 或前台直接运行
 **方式三：直接放根目录包**
 
 ```sh
-python3 tools/make-local-package.py 3.8
+python3 tools/make-local-package.py 3.9
 ```
 
 解压出来是一个 `BananaFileManager/` 文件夹（含 `libs/`、`fonts/`、证书、Ports 入口），整个丢到 `/data` 下即可 `sh start.sh`，无需安装。
@@ -172,10 +172,10 @@ python3 tools/make-local-package.py 3.8
 **方式四：Store 包**
 
 ```sh
-python3 tools/make-store-package.py 3.8
+python3 tools/make-store-package.py 3.9
 ```
 
-输出 `dist/BananaFileManager-3.8-aarch64.zip`（外层 `BananaFileManager/` 目录，商店安装至 `/data/store/apps/bananafilemanager/` 并保留 `data/` 升级；直接放根目录版文件名为 `BananaFileManager-3.8-rootdir.zip`）：服务器 + `library.py` + `awake.py` + `menu.py`（内置 PySDL2 与字体）+ `launch.sh` / `start.sh` / `stop.sh` + `VERSION` + 256 px 图标，并随包附带自签证书（`cert/`）。首次启动会把证书复制到 `data/cert`，掌机没有 `openssl` 也能直接使用 HTTPS（8443）；读不到证书时只监听 8080，菜单与启停脚本仍能正确识别服务状态。
+输出 `dist/BananaFileManager-3.9-aarch64.zip`（外层 `BananaFileManager/` 目录，商店安装至 `/data/store/apps/bananafilemanager/` 并保留 `data/` 升级；直接放根目录版文件名为 `BananaFileManager-3.9-rootdir.zip`）：服务器 + `library.py` + `awake.py` + `menu.py`（内置 PySDL2 与字体）+ `launch.sh` / `start.sh` / `stop.sh` + `VERSION` + 256 px 图标，并随包附带自签证书（`cert/`）。首次启动会把证书复制到 `data/cert`，掌机没有 `openssl` 也能直接使用 HTTPS（8443）；读不到证书时只监听 8080，菜单与启停脚本仍能正确识别服务状态。
 
 ## 使用
 
@@ -187,7 +187,7 @@ python3 tools/make-store-package.py 3.8
 - **复制 / 移动**：每行「复制」「移动」→ 打开目标文件夹 →「📋 粘贴」
 - **语言**：右上角 🌐 切换中文 / English，立即生效并记在浏览器里
 - **停止**：`sh /data/BananaFileManager/stop.sh`
-- **服务版本**：HTTP 响应头 `Server: BananaFileManager/3.8`
+- **服务版本**：HTTP 响应头 `Server: BananaFileManager/3.9`
 
 ## 安全
 
@@ -221,7 +221,7 @@ BananaFileManager/          中英双语整包（界面、脚本、文档随系�
   themes.py / default-theme/ 主题管理与默认主题备份
   menu.py / awake.py        掌机 SDL2 双屏菜单与主机端防休眠模块
   usb_net/                  自包含 USB RNDIS 内核模块(.ko)、DHCP 脚本与启停脚本
-  VERSION                   版本号（3.8）
+  VERSION                   版本号（3.9）
   install.sh                一键安装（安装到 /data/BananaFileManager 并配置 Ports 入口）
   start.sh / stop.sh        启停守护进程（支持 BFM_DIR 指定运行目录）
   ports/  images/           Ports 入口脚本与图标 / 256 px 图标
@@ -237,6 +237,7 @@ docs/screenshots/           中英文界面截图
 
 ## 更新记录
 
+- **3.9** — **四页顶栏像素级对齐修复 + 智能调速切页零闪变**：彻底修复商店管理与主题管理顶栏未与文件管理对齐的问题（清理商店 `.tabs` 上下 14px/10px margin、主题 `.tabs` 下 margin 10px 对顶栏 `nav.tabs` 的样式串扰，此前分别将顶栏撑高至 71px/57px）；子页面标签字号与高度恢复为与文件页桌面端完全一致的 14px / 29px，补齐深色模式下按钮底色（`#1e2731`）、悬停与高亮规则以及激活标签色（`#2f6ac0`），窄屏移动端同样保持吸顶与紧凑布局；桌面端全页预留滚动条槽位（`scrollbar-gutter:stable`），消除因页面有无滚动条差异导致的右侧版本号与按钮组 15px 横向偏移。修复「智能调速」开关在切换页面时先闪「开」再变「关」的问题：首屏 HTML 按钮样式、文字及 JS `AP_ON` 初值直接由服务端真实状态渲染，中英文（含 Smart Pace: Off 英文词条）界面均不再出现状态闪烁。
 - **3.8** — **剥离独立「素材刮削」网页页，刮削统一集成在游戏管理页**：刮削能力集中由「🎮 游戏管理」第 3 步右上角「⚡ 自动刮削」提供；删除 `media.py` 中独立素材刮削页的 HTML 模板与页面渲染，旧 `/media` 地址自动 302 跳转至 `/library`；关闭仅独立页使用、会返回卡内绝对路径的接口（`plan` / `sources` / `apply`），只保留游戏管理刮削所需的 `state` / `games` / `scrape` / `stop` 四个接口；API 密钥仅从卡上配置文件读取、不写入代码、不在网页回显。顶栏保持文件管理、游戏管理、商店管理、主题管理四个标签完全统一（版本号、防休眠、智能调速、BananaDeck 弹窗、深色与中英切换均一致可用），全页面空闲去闪烁。
 - **3.7** — 新增 **「🖥 BananaDeck」网页副屏面板与内嵌服务**（支持电脑 exe ＞ CFM 8081 / BFM 8080 三源优先规则：电脑运行 1.0.3+ `BananaDeck-PC.exe` 时自动优先切电脑数据并支持网页消息转发推送，未开 exe 时使用本机内嵌服务显示掌机实时状态；支持网页推送 QQ/Discord/自定义消息、主题选中即应用并约 1 秒热换肤）；**修复同时打开 CFM/BFM 网页时的闪烁问题**：USB 状态栏、防休眠按钮与最近推送列表只在内容变化时更新 DOM，后台隐藏标签页暂停轮询并在切回时补刷，减少周期重绘引发的窗口/页面闪动。**子页面顶栏与防闪烁统一**：游戏管理、商店管理、主题管理、素材刮削四个子页面顶栏与文件管理页完全对齐（相同标签导航与高亮、`v3.7 · Power by acggxx` 版本号、防休眠、智能调速、BananaDeck 弹窗、深色切换与中英切换均一致可用）；子页面防休眠与商店任务计时器同步改为仅内容变化时写 DOM，所有页面统一消除空闲闪烁。完整保留 3.6 的窄甜区控速、智能调速开关与 USB 有线直连能力。
 - **3.6** — 控速升级为**窄甜区水位控制（38~65MB Dirty+Writeback）**，远离约 124MB 内核脏页硬顶，避免 TF 卡进入慢速回收段后掉到几 MB/s；低水位干净期按 **+8%/2s 比例自动爬升甜点位**（最高 128 MiB/s，高性能卡不被固定上限限速），内核节流时不叠加 sleep；新增顶栏**「智能调速 / Smart Pace」开关**（关闭即零限速直通写入，即时生效并持久化，中英文界面同步）；补偿定时唤醒开销、网页与 HUD 8 秒速度窗口增加左端线性插值；**修复掌机菜单下屏 USB 有线开关触摸点击无响应**（`hud_view` 返回 `clock` 而旧判断写 `idle`），重新进入菜单即生效。
@@ -283,7 +284,7 @@ MIT，见 [LICENSE](LICENSE)。
 
 A browser-based file manager and game manager for retro handhelds. On the same Wi-Fi (or over USB wired direct link), any phone or computer browser can browse, upload, download and organize files on the device. Built-in **Game Manager** (22-platform ROM recognition and cover matching/scraping), **Store Manager** (direct-only connection to the upstream BananaLinux repository, no mirrors), **Theme Manager** and **Asset Scraper**. The file server backend is pure Python 3 standard library running on BananaOS (Anbernic RG DS / RG DS Plus, RK3568); SDL2 menu libraries, fonts and USB RNDIS kernel modules ship inside the package and never touch system directories or the kernel image.
 
-**Version 3.8** removes the standalone Media Scraper web page and unifies scraping inside Game Manager's built-in "⚡ Auto Scrape" (cleaning up page-only endpoints and directory-path exposure). It retains 3.7's **🖥 BananaDeck** web companion panel and embedded service (PC exe first, CFM/BFM fallback), the unified header layout across the four main pages with anti-flicker updates, narrow sweet-band adaptive upload pacing, the Smart Pace toggle, and USB wired direct link, with a fully bilingual **中文 / English** UI and on-device menu.
+**Version 3.9** fixes the Store and Themes header layout mismatches against File Manager (unifying header height, tab font size/positions, dark-mode button colors, and horizontal alignment of right-side buttons across desktop light/dark and narrow mobile viewports) and eliminates the Smart Pace button's On-then-Off flicker during page switches by rendering the real server-side state into the initial HTML (Chinese and English). It retains 3.8's Game Manager-integrated scraping and secret-protection cleanup, the **🖥 BananaDeck** three-source companion panel, narrow sweet-band adaptive pacing, USB wired direct link, and the full bilingual UI.
 
 ```
 http://<handheld-ip>:8080/     Wi-Fi plain HTTP, no certificate prompt, faster (recommended)
@@ -437,7 +438,7 @@ python3 BananaFileManager.py   # or run in the foreground
 **Option 3: drop-in folder package**
 
 ```sh
-python3 tools/make-local-package.py 3.8
+python3 tools/make-local-package.py 3.9
 ```
 
 Unzip it, put the `BananaFileManager/` folder (with `libs/`, `fonts/`, the certificate and the Ports entry) under `/data` and run `sh start.sh`. Nothing to install.
@@ -445,10 +446,10 @@ Unzip it, put the `BananaFileManager/` folder (with `libs/`, `fonts/`, the certi
 **Option 4: Store package**
 
 ```sh
-python3 tools/make-store-package.py 3.8
+python3 tools/make-store-package.py 3.9
 ```
 
-Outputs `dist/BananaFileManager-3.8-aarch64.zip` (top-level `BananaFileManager/` folder, Store installs to `/data/store/apps/bananafilemanager/` and preserves `data/` across upgrades; drop-in root package is `BananaFileManager-3.8-rootdir.zip`): the server, `library.py`, `awake.py`, `menu.py` (bundled PySDL2 and font), `launch.sh` / `start.sh` / `stop.sh`, `VERSION`, the 256 px icon, and the bundled self-signed certificate under `cert/`. On first start the certificate is copied to `data/cert`, so HTTPS (8443) works even on devices without `openssl`; without a certificate only 8080 is served, and the menu and start/stop scripts still detect the server state correctly.
+Outputs `dist/BananaFileManager-3.9-aarch64.zip` (top-level `BananaFileManager/` folder, Store installs to `/data/store/apps/bananafilemanager/` and preserves `data/` across upgrades; drop-in root package is `BananaFileManager-3.9-rootdir.zip`): the server, `library.py`, `awake.py`, `menu.py` (bundled PySDL2 and font), `launch.sh` / `start.sh` / `stop.sh`, `VERSION`, the 256 px icon, and the bundled self-signed certificate under `cert/`. On first start the certificate is copied to `data/cert`, so HTTPS (8443) works even on devices without `openssl`; without a certificate only 8080 is served, and the menu and start/stop scripts still detect the server state correctly.
 
 ## Use
 
@@ -460,7 +461,7 @@ Open the page and you get the file list — there is no login page. You can also
 - **Copy / move**: Copy or Move on a row → open the target folder → "📋 Paste"
 - **Language**: 🌐 in the top-right switches Chinese / English instantly and is remembered in the browser
 - **Stop**: `sh /data/BananaFileManager/stop.sh`
-- **Server version**: HTTP header `Server: BananaFileManager/3.8`
+- **Server version**: HTTP header `Server: BananaFileManager/3.9`
 
 ## Security
 
@@ -494,7 +495,7 @@ BananaFileManager/          one bilingual package (UI, scripts and docs follow t
   themes.py / default-theme/ theme manager & bundled default theme backup
   menu.py / awake.py        on-device SDL2 dual-screen menu & host sleep-guard module
   usb_net/                  self-contained USB RNDIS kernel modules (.ko), DHCP & control scripts
-  VERSION                   version file (3.8)
+  VERSION                   version file (3.9)
   install.sh                one-shot installer (installs to /data/BananaFileManager + Ports entry)
   start.sh / stop.sh        start and stop the daemon (supports BFM_DIR override)
   ports/  images/           Ports entry script & icon / 256 px icon
@@ -510,6 +511,7 @@ docs/screenshots/           Chinese and English UI screenshots
 
 ## Changelog
 
+- **3.9** — **Pixel-perfect four-page header alignment fix + zero-flicker Smart Pace on page switches**: Fixes Store and Themes headers not matching File Manager (eliminates leaked `.tabs` top/bottom margins — 14px/10px on Store and 10px bottom on Themes — which had inflated the header to 71px/57px). Subpage tabs now match File Manager's desktop font size and height (14px / 29px), dark-mode button backgrounds (`#1e2731`), hover/active states, and active-tab accent color (`#2f6ac0`); mobile narrow viewports retain the same sticky compact layout. Desktop pages now reserve a stable scrollbar gutter (`scrollbar-gutter:stable`), removing the 15px horizontal jump of the version label and right-side buttons between pages with and without a vertical scrollbar. Fixes the Smart Pace button briefly flashing "On" before reverting to "Off" when switching pages: the initial HTML button class, label, and JS `AP_ON` value are rendered server-side from the actual current state in both Chinese and English (including the `Smart Pace: Off` translation key), with dirty-checked DOM updates.
 - **3.8** — **Removes the standalone Media Scraper web page; scraping is now unified inside Game Manager**: scraping runs through Game Manager's built-in "⚡ Auto Scrape" button (Step 3, top right). The standalone page's HTML template and page handler have been removed from `media.py`, and old `/media` URLs now redirect (HTTP 302) to `/library`. Page-only endpoints that exposed card directory paths (`plan` / `sources` / `apply`) are disabled, keeping only the four endpoints required by Game Manager (`state` / `games` / `scrape` / `stop`). API keys are read only from the card's config file, never hardcoded in source or echoed to the browser. The top header stays unified across the four tabs (Files, Game Manager, Store, Themes) with identical version label, sleep guard, Smart Pace, BananaDeck modal, dark mode, and language switch, with idle DOM redraw eliminated.
 - **3.7** — adds the **web 🖥 BananaDeck companion panel and embedded service** (priority rule: PC exe > CFM 8081 / BFM 8080; when PC exe 1.0.3+ runs on Windows, BananaDeck switches to PC telemetry and web messages forward through it, otherwise the handheld uses the built-in CFM/BFM service for local stats; supports pushing QQ/Discord/custom messages from the browser, applying themes immediately on selection with ~1 s hot skin switching, and live status cards); **fixes flicker when CFM and BFM web pages are open together**: USB status bar, sleep-guard button and recent notifications now update DOM only when content changes, and hidden tabs pause polling until brought back to foreground.**Unified subpage headers and anti-flicker**: Game Manager, Store, Themes, and Media Scraper subpages now share the exact same header bar and active tab style as File Manager (version label `v3.7 · Power by acggxx`, sleep guard, Smart Pace toggle, BananaDeck panel, dark mode, and language switch all working consistently). Subpage sleep-timer and store-elapsed callbacks also update DOM only on change, eliminating idle flicker across every page. Retains all 3.6 narrow sweet-band pacing, Smart Pace toggle and USB wired link features.
 - **3.6** — adaptive upload pacing upgraded to **narrow sweet-band water-level control (38–65 MB Dirty+Writeback)** that stays clear of the ~124 MB kernel dirty-page ceiling and avoids multi-MB/s collapses during flash slow phases; clean low-water windows climb the sweet spot proportionally by **+8% per 2 s** (up to 128 MiB/s, never capped by a fixed 26 MB/s figure) and never stack extra sleeps on kernel throttling; new header **Smart Pace / 智能调速 toggle** (off = zero-throttle direct writes, instant effect, persisted, synced between Chinese and English UI); timer wake-up overhead compensation and left-edge linear interpolation on the 8-second web/HUD speed windows; **fixed the bottom-screen USB wired button ignoring touch taps** (state value `clock` was compared against `idle`), effective after reopening the handheld menu.

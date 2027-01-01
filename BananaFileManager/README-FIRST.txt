@@ -1,4 +1,4 @@
-BananaFileManager 3.11 —— 放根目录包 / Drop-in /data package (中英双语 Bilingual)
+BananaFileManager 3.12 —— 放根目录包 / Drop-in /data package (中英双语 Bilingual)
 ====================================================
 
 中文说明
@@ -23,3 +23,7 @@ English
 4. Use the top-right 🌐 link to switch 中文 / English. Default follows the BananaOS system language.
 5. Store Manager uses direct upstream BananaLinux/BananaLinux (canonical GitHub name Bananalinux/BananaLinux, main branch) for catalog and downloads — no mirrors.
 6. Modifies only its own app folder and Ports entry; never touches the kernel or system directories, and can run alongside CFM (8081/8444).
+
+3.12 新增 / New in 3.12
+- USB 有线直连兼容 BananaOS 0.8.3（内核 7.2.15-banana），包内自带新旧两套 RNDIS 模块并按 uname -r 自动选择，不改系统目录与内核。
+- USB wired direct link now supports BananaOS 0.8.3 (kernel 7.2.15-banana): bundled RNDIS modules auto-selected by kernel release, system folders and kernel untouched.

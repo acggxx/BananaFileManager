@@ -46,8 +46,15 @@ for dp, _, fs in os.walk(os.path.join(ROOT_DIR, "BananaFileManager", "libs", "sd
 def _add_usb_net_files():
     FILES.append(("BananaFileManager/usb_net/usb_net.sh", PKG + "/usb_net/usb_net.sh", 0o755))
     FILES.append(("BananaFileManager/usb_net/usb_dhcp.py", PKG + "/usb_net/usb_dhcp.py", 0o755))
-    for ko in ("libcomposite.ko", "u_ether.ko", "usb_f_rndis.ko"):
-        FILES.append(("BananaFileManager/usb_net/ko/" + ko, PKG + "/usb_net/ko/" + ko, 0o644))
+    ko_root = os.path.join(ROOT_DIR, "BananaFileManager", "usb_net", "ko")
+    for dp, dns, fs in os.walk(ko_root):
+        dns.sort()
+        for ko in sorted(fs):
+            if ko.endswith(".ko"):
+                src_abs = os.path.join(dp, ko)
+                src_rel = os.path.relpath(src_abs, ROOT_DIR).replace(os.sep, "/")
+                dst_rel = PKG + "/usb_net/ko/" + os.path.relpath(src_abs, ko_root).replace(os.sep, "/")
+                FILES.append((src_rel, dst_rel, 0o644))
 
 _add_usb_net_files()
 

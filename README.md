@@ -10,7 +10,7 @@
 
 给掌机用的浏览器文件管理器与游戏管理台。同一个 Wi-Fi（或 USB 有线直连）下，电脑或手机的浏览器打开就能浏览、上传、下载、整理掌机里的文件；内置「游戏管理」（识别 59 个平台的 ROM 并匹配/刮削封面）、「商店管理」（直连上游 BananaLinux 仓库，不走镜像）、以及集成在游戏管理页内的自动刮削功能。文件服务后端基于纯 Python 3 标准库，跑在 BananaOS（Anbernic RG DS / RG DS Plus，RK3568）上；随包自带 SDL2 菜单运行库、字体与 USB 有线 RNDIS 模块，不修改系统目录或内核镜像。
 
-**3.11 版本**让自动刮削第②阶段「机内刮削」也完整支持新平台与整合包目录规则：机内原生 `banana-scrape` 通过应用层 `/tmp` 临时暂存区与独立 `systems.conf` 自动合并 `SFC`/`PS`/`FC` 等别名目录到原生平台段，只刮所选平台/游戏、跳过已有封面（含①刚补好的封面）、隔离另一张卡且不写标题画面，只把新封面写回各 ROM 真实目录并显示实际新增张数；①本地素材匹配（含 `Imgs` 扁平封面）与②机内在线刮削先后接力不冲突。完整保留 3.10 的 Imgs 同名封面识别、59 个平台与 199 个目录/压缩包别名、3.9 的四页顶栏像素级对齐与智能调速零闪变、游戏管理内置自动刮削与密钥保护、「🖥 BananaDeck」网页副屏三源优先服务、窄甜区自适应控速、USB 有线直连以及完整的中英双语手册与界面。
+**3.12 版本**让 USB 有线直连完整支持 BananaOS 0.8.3（内核 `7.2.15-banana`）：0.8.3 官方固件关闭了 `USB_CONFIGFS` 导致旧版 7.2.7 模块无法加载，本版在包内新增针对 `7.2.15-banana` 交叉编译的 RNDIS 三件套模块，并按 `uname -r` 自动选用匹配的内核模块目录，网页与下屏开关同时生效，同时保持对 0.8.1 的兼容；全程只 insmod 包内模块到运行内存，绝不改系统目录或内核镜像。3.11 的机内刮削（`banana-scrape`）别名目录合并与所选范围精确刮削、`Imgs` 扁平封面识别、59 平台与 199 别名能力全部保留。
 
 ```
 http://<掌机IP>:8080/      Wi-Fi 明文 HTTP，无证书提示，速度更快（推荐）
@@ -33,6 +33,7 @@ https://<掌机IP>:8443/    自签 TLS，首次点「高级 → 继续访问」
 ## USB 有线直连与自适应控速（3.6）
 
 - **自包含 RNDIS 网卡（`usb_net/`）**：包内自带 `libcomposite.ko`、`u_ether.ko`、`usb_f_rndis.ko` 内核模块与轻量 DHCP 脚本。所有模块只在开启时加载到内存（`insmod` + configfs），关闭时卸载，**绝不写入 `/lib`、`/usr/lib` 或修改内核镜像与设备树**，未装任何兼容层的其他 BananaOS 玩家拿到包即可直接用。
+- **多内核自动适配（兼容 BananaOS 0.8.3 与 0.8.1）**：`usb_net/ko/` 同时内置 `7.2.7-banana` 与 `7.2.15-banana`（0.8.3）两套 RNDIS 模块；`usb_net.sh` 启动时按 `uname -r` 自动优先选择 `ko/<内核版本>/` 目录、找不到时回退默认目录，0.8.3 下报 `insmod u_ether failed` 的问题彻底修复。
 - **开关方式**：网页顶部 USB 横幅按钮、掌机下屏菜单触摸按钮，或掌机手柄 / 键盘 **X 键**均可切换 USB 有线开关；横幅实时轮询状态，异常断连或切换失败有明确提示。
 - **自动 SSH 与一键复制**：开启 USB 后自动拉起 Dropbear SSH（端口 **22**，运行态启动，不改系统配置）；网页横幅显示 `ssh root@10.7.0.1`、IP 地址与端口号，各带「复制」按钮（兼容 `http://10.7.0.1` 非 HTTPS 环境的 `execCommand` 回退），下屏菜单同步显示 SSH 连接提示。
 - **Wi-Fi / USB 自动跳转**：在 Wi-Fi 地址的网页点开启 USB 后自动跳转到 `http://10.7.0.1:8080/`；在 USB 页面关闭 USB 时自动跳回当前 Wi-Fi 地址（`http://<Wi-Fi-IP>:8080/`），避免浏览器卡在打不开的 `10.7.0.1`。
@@ -165,7 +166,7 @@ python3 BananaFileManager.py   # 或前台直接运行
 **方式三：直接放根目录包**
 
 ```sh
-python3 tools/make-local-package.py 3.11
+python3 tools/make-local-package.py 3.12
 ```
 
 解压出来是一个 `BananaFileManager/` 文件夹（含 `libs/`、`fonts/`、证书、Ports 入口），整个丢到 `/data` 下即可 `sh start.sh`，无需安装。
@@ -173,10 +174,10 @@ python3 tools/make-local-package.py 3.11
 **方式四：Store 包**
 
 ```sh
-python3 tools/make-store-package.py 3.11
+python3 tools/make-store-package.py 3.12
 ```
 
-输出 `dist/BananaFileManager-3.11-aarch64.zip`（外层 `BananaFileManager/` 目录，商店安装至 `/data/store/apps/bananafilemanager/` 并保留 `data/` 升级；直接放根目录版文件名为 `BananaFileManager-3.11-rootdir.zip`）：服务器 + `library.py` + `awake.py` + `menu.py`（内置 PySDL2 与字体）+ `launch.sh` / `start.sh` / `stop.sh` + `VERSION` + 256 px 图标，并随包附带自签证书（`cert/`）。首次启动会把证书复制到 `data/cert`，掌机没有 `openssl` 也能直接使用 HTTPS（8443）；读不到证书时只监听 8080，菜单与启停脚本仍能正确识别服务状态。
+输出 `dist/BananaFileManager-3.12-aarch64.zip`（外层 `BananaFileManager/` 目录，商店安装至 `/data/store/apps/bananafilemanager/` 并保留 `data/` 升级；直接放根目录版文件名为 `BananaFileManager-3.12-rootdir.zip`）：服务器 + `library.py` + `awake.py` + `menu.py`（内置 PySDL2 与字体）+ `launch.sh` / `start.sh` / `stop.sh` + `VERSION` + 256 px 图标，并随包附带自签证书（`cert/`）。首次启动会把证书复制到 `data/cert`，掌机没有 `openssl` 也能直接使用 HTTPS（8443）；读不到证书时只监听 8080，菜单与启停脚本仍能正确识别服务状态。
 
 ## 使用
 
@@ -188,7 +189,7 @@ python3 tools/make-store-package.py 3.11
 - **复制 / 移动**：每行「复制」「移动」→ 打开目标文件夹 →「📋 粘贴」
 - **语言**：右上角 🌐 切换中文 / English，立即生效并记在浏览器里
 - **停止**：`sh /data/BananaFileManager/stop.sh`
-- **服务版本**：HTTP 响应头 `Server: BananaFileManager/3.11`
+- **服务版本**：HTTP 响应头 `Server: BananaFileManager/3.12`
 
 ## 安全
 
@@ -222,7 +223,7 @@ BananaFileManager/          中英双语整包（界面、脚本、文档随系�
   themes.py / default-theme/ 主题管理与默认主题备份
   menu.py / awake.py        掌机 SDL2 双屏菜单与主机端防休眠模块
   usb_net/                  自包含 USB RNDIS 内核模块(.ko)、DHCP 脚本与启停脚本
-  VERSION                   版本号（3.11）
+  VERSION                   版本号（3.12）
   install.sh                一键安装（安装到 /data/BananaFileManager 并配置 Ports 入口）
   start.sh / stop.sh        启停守护进程（支持 BFM_DIR 指定运行目录）
   ports/  images/           Ports 入口脚本与图标 / 256 px 图标
@@ -238,6 +239,7 @@ docs/screenshots/           中英文界面截图
 
 ## 更新记录
 
+- **3.12** — **USB 有线直连兼容 BananaOS 0.8.3（内核 7.2.15-banana），多内核模块自包含自适应（中英双语同步）**：0.8.3 内核升级至 `7.2.15-banana` 且 OTG 配置关闭 `USB_CONFIGFS`，导致原 `7.2.7-banana` 模块无法 `insmod`（报 `insmod u_ether failed`）。本版新增按官方板级内核配置与补丁编译的 `7.2.15-banana` 专用 `libcomposite.ko` / `u_ether.ko` / `usb_f_rndis.ko`（vermagic 精确匹配），置于 `usb_net/ko/7.2.15-banana/`（0.8.1 的 7.2.7 模块原样保留）；`usb_net.sh` 按 `uname -r` 自动选用对应目录模块，网页 USB 横幅按钮与下屏菜单开关同时兼容 0.8.3 与 0.8.1；`tools/make-store-package.py` 改为自动收录 `ko/` 全部子目录的 `.ko`。仅运行时加载包内模块到内存，不修改 `/lib`、`/usr/lib` 或内核镜像。已在 RG DS Plus 真机 0.8.3 通过 BFM 网页 API 实测：USB 开关两轮完整关开稳定，开启后约 3.7 秒完成、`ping 10.7.0.1` 约 4 秒恢复，`http://10.7.0.1:8080/` 网页返回 200 且 SSH `10.7.0.1:22` 可登录。保留 3.11 机内刮削别名合并与所选范围精确刮削、3.10 Imgs 识别与 59 平台/199 别名等全部能力。
 - **3.11** — **机内刮削（banana-scrape）支持别名目录合并与所选范围精确刮削（中英双语同步）**：自动刮削第②阶段更名为「② 机内刮削」（英文 `② On-Device Scrape`），与①本地素材匹配（含 Imgs 扁平封面）先后接力不冲突（①先补本地现成封面，②自动跳过①已补封面）；②仍调用掌机原生 `/usr/bin/banana-scrape` 在线下载封面，但在应用包装层用 `/tmp` 临时符号链接暂存区 + 独立临时 `systems.conf`（`BANANA_SYSTEMS` / `BANANA_ROMS`）把 `SFC`/`snes`、`PS`/`psx`、`FC`/`nes` 等别名目录合并到对应原生平台段，机内工具可直接识别；不再整卡裸跑后再删图：只暂存并处理勾选的平台/游戏，跳过已有封面（不覆盖），`BANANA_SD2` 指向空目录隔离另一张卡，不把标题画面 label 写入卡内，仅将新封面原子写回各 ROM 真实目录 `media/box`，结束自动清理暂存区；完成提示显示「机内刮削新增 N 张」（英文 `On-device scrape added N`）。不修改 `/usr/bin/banana-scrape` 与 `/etc/banana/systems.conf` 等系统文件；同步完整中英双语界面词条与双语手册。保留 3.10 的 Imgs 扁平封面识别、59 平台与 199 别名、3.9 四页顶栏像素级对齐与智能调速零闪变。
 - **3.10** — **支持 Imgs 扁平同名封面 + 自动刮削开放全部平台 + 平台表扩至 59 个（199 个别名）**：封面索引新增 `Imgs` 桶，识别 `<平台>/Imgs/<游戏同名>.png|jpg|jpeg|webp`（如 `D:\QQD\SFC\Imgs` 结构，实测 906 个原生 `.smc/.sfc` ROM 100% 精确同名命中封面），扫描 ROM 自动跳过 `Imgs` 目录；自动刮削平台列表与后端不再写死 GB / GBC / GBA / NDS，放开为卡上实际存在的全部支持平台（在线 API 只请求支持的源，不为其他平台扣积分），卡 1 新识别 `megadrive` 118 个游戏、卡 2 识别 `snes` 120 个游戏及 `GBA hack` 合并；平台表由 22 扩充到 **59 个**、目录 / 压缩包别名扩到 **199 个**（完整支持 `PS / SMS / GG / GW / WS / VB / PCE / PCECD / A2600 / HBMAME / VARCADE / POKE / EASYRPG` 与 `SFC.zip` 等压缩包平台名），`DC / DREAMCAST` 移入原生支持；同步中英双语词条并修正 `ports` 启动脚本误当 ROM 扫描的问题。保留 3.9 的四页顶栏像素级对齐与智能调速零闪变、3.8 的独立素材刮削页剥离与密钥保护。
 - **3.9** — **四页顶栏像素级对齐修复 + 智能调速切页零闪变**：彻底修复商店管理与主题管理顶栏未与文件管理对齐的问题（清理商店 `.tabs` 上下 14px/10px margin、主题 `.tabs` 下 margin 10px 对顶栏 `nav.tabs` 的样式串扰，此前分别将顶栏撑高至 71px/57px）；子页面标签字号与高度恢复为与文件页桌面端完全一致的 14px / 29px，补齐深色模式下按钮底色（`#1e2731`）、悬停与高亮规则以及激活标签色（`#2f6ac0`），窄屏移动端同样保持吸顶与紧凑布局；桌面端全页预留滚动条槽位（`scrollbar-gutter:stable`），消除因页面有无滚动条差异导致的右侧版本号与按钮组 15px 横向偏移。修复「智能调速」开关在切换页面时先闪「开」再变「关」的问题：首屏 HTML 按钮样式、文字及 JS `AP_ON` 初值直接由服务端真实状态渲染，中英文（含 Smart Pace: Off 英文词条）界面均不再出现状态闪烁。
@@ -287,7 +289,7 @@ MIT，见 [LICENSE](LICENSE)。
 
 A browser-based file manager and game manager for retro handhelds. On the same Wi-Fi (or over USB wired direct link), any phone or computer browser can browse, upload, download and organize files on the device. Built-in **Game Manager** (59-platform ROM recognition and cover matching/scraping), **Store Manager** (direct-only connection to the upstream BananaLinux repository, no mirrors), **Theme Manager** and **Asset Scraper**. The file server backend is pure Python 3 standard library running on BananaOS (Anbernic RG DS / RG DS Plus, RK3568); SDL2 menu libraries, fonts and USB RNDIS kernel modules ship inside the package and never touch system directories or the kernel image.
 
-**Version 3.11** brings the new platform and ROM-pack rules to Auto Scrape's stage 2 "On-Device Scrape": the native `banana-scrape` binary runs inside an app-managed `/tmp` symlink staging area with an isolated `systems.conf`, merging alias folders like `SFC`/`PS`/`FC` into their canonical sections while scraping only the selected platforms/games, skipping existing covers (including those just filled by stage 1), isolating the other card, never writing title-screen labels, copying only new covers back to each ROM's real `media/box` folder, and reporting the exact number of covers added. Stage 1 local matching (including flat `Imgs` covers) and stage 2 on-device online scraping work in sequence without conflict. It retains 3.10's Imgs matching, 59 platforms with 199 aliases, 3.9's pixel-perfect headers and zero-flicker Smart Pace, Game Manager-integrated scraping with secret protection, the **🖥 BananaDeck** three-source companion panel, narrow sweet-band adaptive pacing, USB wired direct link, and the complete bilingual manual and UI.
+**Version 3.12** brings USB wired direct link support to BananaOS 0.8.3 (kernel `7.2.15-banana`): official 0.8.3 disables `USB_CONFIGFS`, which broke loading the old 7.2.7 modules. This release bundles dedicated `7.2.15-banana` RNDIS modules alongside the 7.2.7 set and auto-selects the matching kernel folder via `uname -r`, so both the web toggle and the bottom-screen menu toggle work out of the box on 0.8.3 and 0.8.1. Modules are only loaded into memory at runtime — system folders and kernel images are never modified. All 3.11 features remain intact, including alias-folder merging and scoped on-device `banana-scrape` scraping, `Imgs` flat covers, 59 systems and 199 aliases.
 
 ```
 http://<handheld-ip>:8080/     Wi-Fi plain HTTP, no certificate prompt, faster (recommended)
@@ -310,6 +312,7 @@ https://<handheld-ip>:8443/    self-signed TLS, first time: Advanced → Proceed
 ## USB Wired Direct Link & Adaptive Pacing (3.6)
 
 - **Self-contained RNDIS (`usb_net/`)**: bundles `libcomposite.ko`, `u_ether.ko`, `usb_f_rndis.ko` kernel modules and a lightweight DHCP script. Modules are loaded into memory only while USB mode is on (`insmod` + configfs) and removed when turned off — **never writes to `/lib`, `/usr/lib`, or modifies the kernel image / device tree**, so any BananaOS player can use the package directly without extra compatibility layers.
+- **Multi-kernel auto-selection (BananaOS 0.8.3 & 0.8.1)**: `usb_net/ko/` bundles RNDIS modules for both `7.2.7-banana` and `7.2.15-banana` (0.8.3). `usb_net.sh` checks `uname -r` at start and prefers `ko/<kernel-release>/` with fallback to `ko/`, fixing the `insmod u_ether failed` failure on 0.8.3.
 - **Ways to toggle**: web top USB banner button, bottom-screen touch button on the handheld menu, or gamepad/keyboard **X** button. The banner polls USB status and reports failures clearly.
 - **Auto SSH + one-click copy**: enabling USB starts Dropbear SSH on port **22** (runtime-only, system configs untouched). The web banner shows `ssh root@10.7.0.1`, IP and port with one-click copy buttons (with `execCommand` fallback on non-HTTPS `http://10.7.0.1` pages); the bottom-screen menu also shows SSH connection hints.
 - **Automatic Wi-Fi / USB page redirect**: enabling USB from a Wi-Fi URL redirects to `http://10.7.0.1:8080/`; disabling USB while on the USB page redirects back to the current Wi-Fi URL, so the browser never gets stranded on an unreachable `10.7.0.1`.
@@ -442,7 +445,7 @@ python3 BananaFileManager.py   # or run in the foreground
 **Option 3: drop-in folder package**
 
 ```sh
-python3 tools/make-local-package.py 3.11
+python3 tools/make-local-package.py 3.12
 ```
 
 Unzip it, put the `BananaFileManager/` folder (with `libs/`, `fonts/`, the certificate and the Ports entry) under `/data` and run `sh start.sh`. Nothing to install.
@@ -450,10 +453,10 @@ Unzip it, put the `BananaFileManager/` folder (with `libs/`, `fonts/`, the certi
 **Option 4: Store package**
 
 ```sh
-python3 tools/make-store-package.py 3.11
+python3 tools/make-store-package.py 3.12
 ```
 
-Outputs `dist/BananaFileManager-3.11-aarch64.zip` (top-level `BananaFileManager/` folder, Store installs to `/data/store/apps/bananafilemanager/` and preserves `data/` across upgrades; drop-in root package is `BananaFileManager-3.11-rootdir.zip`): the server, `library.py`, `awake.py`, `menu.py` (bundled PySDL2 and font), `launch.sh` / `start.sh` / `stop.sh`, `VERSION`, the 256 px icon, and the bundled self-signed certificate under `cert/`. On first start the certificate is copied to `data/cert`, so HTTPS (8443) works even on devices without `openssl`; without a certificate only 8080 is served, and the menu and start/stop scripts still detect the server state correctly.
+Outputs `dist/BananaFileManager-3.12-aarch64.zip` (top-level `BananaFileManager/` folder, Store installs to `/data/store/apps/bananafilemanager/` and preserves `data/` across upgrades; drop-in root package is `BananaFileManager-3.12-rootdir.zip`): the server, `library.py`, `awake.py`, `menu.py` (bundled PySDL2 and font), `launch.sh` / `start.sh` / `stop.sh`, `VERSION`, the 256 px icon, and the bundled self-signed certificate under `cert/`. On first start the certificate is copied to `data/cert`, so HTTPS (8443) works even on devices without `openssl`; without a certificate only 8080 is served, and the menu and start/stop scripts still detect the server state correctly.
 
 ## Use
 
@@ -465,7 +468,7 @@ Open the page and you get the file list — there is no login page. You can also
 - **Copy / move**: Copy or Move on a row → open the target folder → "📋 Paste"
 - **Language**: 🌐 in the top-right switches Chinese / English instantly and is remembered in the browser
 - **Stop**: `sh /data/BananaFileManager/stop.sh`
-- **Server version**: HTTP header `Server: BananaFileManager/3.11`
+- **Server version**: HTTP header `Server: BananaFileManager/3.12`
 
 ## Security
 
@@ -499,7 +502,7 @@ BananaFileManager/          one bilingual package (UI, scripts and docs follow t
   themes.py / default-theme/ theme manager & bundled default theme backup
   menu.py / awake.py        on-device SDL2 dual-screen menu & host sleep-guard module
   usb_net/                  self-contained USB RNDIS kernel modules (.ko), DHCP & control scripts
-  VERSION                   version file (3.11)
+  VERSION                   version file (3.12)
   install.sh                one-shot installer (installs to /data/BananaFileManager + Ports entry)
   start.sh / stop.sh        start and stop the daemon (supports BFM_DIR override)
   ports/  images/           Ports entry script & icon / 256 px icon
@@ -515,6 +518,7 @@ docs/screenshots/           Chinese and English UI screenshots
 
 ## Changelog
 
+- **3.12** — **USB wired direct link support for BananaOS 0.8.3 (kernel 7.2.15-banana), self-contained multi-kernel module selection (bilingual)**: 0.8.3 upgrades the kernel to `7.2.15-banana` and disables `USB_CONFIGFS`, preventing the old `7.2.7-banana` modules from loading (`insmod u_ether failed`). This release bundles dedicated `7.2.15-banana` `libcomposite.ko` / `u_ether.ko` / `usb_f_rndis.ko` modules cross-compiled with the official board kernel config and patches (exact vermagic) in `usb_net/ko/7.2.15-banana/`, while keeping the 0.8.1 `7.2.7-banana` modules intact in `ko/`. `usb_net.sh` picks the folder matching `uname -r` at runtime, so both the web USB banner button and the bottom-screen menu switch work on 0.8.3 and 0.8.1. `tools/make-store-package.py` now packs every `.ko` under `ko/` including per-kernel subdirectories. Only in-memory `insmod` is used — `/lib`, `/usr/lib` and kernel images are never touched. Verified on a real RG DS Plus running 0.8.3 via BFM's own web API: two full off/on cycles succeeded, USB came up in ~3.7 s, ping to `10.7.0.1` recovered in ~4 s, `http://10.7.0.1:8080/` returned HTTP 200 and SSH on `10.7.0.1:22` worked. All 3.11 scoped on-device scraping and 3.10 Imgs / 59-system / 199-alias features are retained.
 - **3.11** — **On-device scrape (banana-scrape) with alias-folder merging and exact selected-scope scraping (bilingual)**: Renames stage 2 in Auto Scrape to "② On-Device Scrape" ("② 机内刮削") with a clear relay workflow alongside stage 1 local asset matching (including Imgs flat covers): stage 1 fills local covers first, then stage 2 skips covers already present (including those just written by stage 1). Stage 2 still invokes the handheld's native `/usr/bin/banana-scrape` for online cover downloads, but wraps it in an app-managed `/tmp` staging area of symbolic links plus a temporary `systems.conf` (via `BANANA_SYSTEMS` / `BANANA_ROMS`) that merges alias folders such as `SFC`/`snes`, `PS`/`psx`, and `FC`/`nes` into their canonical native sections so banana-scrape recognizes them. No more whole-card runs with post-hoc deletion: only ROMs in the selected platforms/games are staged, existing covers are skipped (never overwritten), `BANANA_SD2` points to an empty folder to isolate the other card, title screens (`media/label`) are never written to the card, and only newly downloaded covers are atomically copied back into each ROM's real `media/box` directory before cleaning up the staging area. The completion toast reports the exact number added ("On-device scrape added N"). Leaves `/usr/bin/banana-scrape` and `/etc/banana/systems.conf` untouched. Includes matching English/Chinese i18n strings and the full bilingual manual, while retaining 3.10's Imgs matching, 59 systems / 199 aliases, and 3.9's pixel-perfect headers and zero-flicker Smart Pace.
 - **3.10** — **Flat `Imgs` same-name covers + Auto Scrape for all platforms + 59 supported systems (199 aliases)**: Adds an `Imgs` media index bucket matching `<platform>/Imgs/<exact ROM stem>.png|jpg|jpeg|webp` by exact same-name priority (verified 100% exact match on a 906-ROM SNES `Imgs` folder; `Imgs` folders are skipped during ROM scans). Removes the hardcoded GB / GBC / GBA / NDS restriction from Auto Scrape so the platform list and backend cover every supported platform present on the card (online API calls are only made for supported sources — never wasting credits on other platforms). Card 1 now detects 118 Mega Drive games and card 2 detects 120 SNES games plus merged `GBA hack` entries. Expands the platform table from 22 to **59** and folder/zip aliases to **199** (`PS`, `SMS`, `GG`, `GW`, `WS`, `VB`, `PCE`, `PCECD`, `A2600`, `HBMAME`, `VARCADE`, `POKE`, `EASYRPG`, `SFC.zip`, etc.), enables native Dreamcast (`DC` / `DREAMCAST`) instead of skipping it, and keeps `ports` launch scripts out of ROM scans. Includes matching Chinese and English i18n strings, while retaining 3.9's pixel-perfect four-page header alignment and zero-flicker Smart Pace and 3.8's removal of the standalone scraper page.
 - **3.9** — **Pixel-perfect four-page header alignment fix + zero-flicker Smart Pace on page switches**: Fixes Store and Themes headers not matching File Manager (eliminates leaked `.tabs` top/bottom margins — 14px/10px on Store and 10px bottom on Themes — which had inflated the header to 71px/57px). Subpage tabs now match File Manager's desktop font size and height (14px / 29px), dark-mode button backgrounds (`#1e2731`), hover/active states, and active-tab accent color (`#2f6ac0`); mobile narrow viewports retain the same sticky compact layout. Desktop pages now reserve a stable scrollbar gutter (`scrollbar-gutter:stable`), removing the 15px horizontal jump of the version label and right-side buttons between pages with and without a vertical scrollbar. Fixes the Smart Pace button briefly flashing "On" before reverting to "Off" when switching pages: the initial HTML button class, label, and JS `AP_ON` value are rendered server-side from the actual current state in both Chinese and English (including the `Smart Pace: Off` translation key), with dirty-checked DOM updates.
